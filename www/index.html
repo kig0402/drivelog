@@ -7,7 +7,7 @@
   <title>드라이브로그 — 개인용 자동차 주행기록</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.1" />
+  <link rel="stylesheet" href="styles.css?v=1.0.2" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -59,51 +59,60 @@
     <main class="app-main" id="appMain">
       <!-- ==================== TAB 1: TODAY ==================== -->
       <section id="tab-today" class="tab-view active">
-        <div class="section-heading">
-          <div>
-            <h2 id="todayTitle" class="heading-title">오늘</h2>
-            <p id="todayDateLabel" class="heading-sub">2026년 12월 18일 (금)</p>
-          </div>
-          <div class="nav-pill-group">
-            <button id="btnTodayBackToNow" class="chip-btn hidden">오늘로</button>
-            <button id="btnTodayPrev" class="icon-nav-btn" aria-label="이전 날">‹</button>
-            <button id="btnTodayNext" class="icon-nav-btn" aria-label="다음 날">›</button>
-          </div>
-        </div>
-
-        <!-- Bluetooth Status & Manual Drive Control -->
-        <div class="today-toolbar">
-          <button id="btnBtStatusPill" class="bt-status-pill" title="차량 블루투스 설정">
-            <span>🔵</span>
-            <span id="btStatusLabel">차량 블루투스 미지정</span>
-          </button>
-          <button id="btnManualDrive" class="btn-primary btn-sm">▶ 수동 주행 시작</button>
-        </div>
-
-        <!-- Today's Trip List -->
-        <div id="todayTripList" class="trip-list"></div>
-
-        <!-- Today Bottom KakaoMap -->
-        <div id="todayMapCard" class="map-card">
-          <div class="map-card-header">
-            <span class="map-card-title">🗺️ 주행 경로 지도 <span id="todayMapBadge" class="trip-source-badge"></span></span>
-            <div class="map-controls">
-              <button id="btnTodayOsrm" class="btn-soft btn-sm hidden" title="OSRM 도로 스냅 보정">🛣️ 스냅</button>
-              <button id="btnTodayFit" class="btn-soft btn-sm">맞춤</button>
-              <button class="btn-soft btn-sm map-expand-btn" data-expand-map="today" data-card-id="todayMapCard" title="지도 전체화면 확대">⛶ 확대</button>
+        <div class="tab-sticky-header">
+          <div class="section-heading">
+            <div style="min-width:0;">
+              <h2 id="todayTitle" class="heading-title">오늘</h2>
+              <p id="todayDateLabel" class="heading-sub">2026년 12월 18일 (금)</p>
+            </div>
+            <div class="nav-pill-group">
+              <button id="btnTodayBackToNow" class="chip-btn hidden">오늘로</button>
+              <button id="btnTodayPrev" class="icon-nav-btn" aria-label="이전 날">‹</button>
+              <button id="btnTodayNext" class="icon-nav-btn" aria-label="다음 날">›</button>
             </div>
           </div>
-          <div id="todayMapCanvas" class="map-canvas"></div>
-          <div class="map-footer-note">
-            <span id="todayMapInfo">주행 기록을 선택하면 출발지·도착지와 경로가 표시됩니다.</span>
-            <span id="todayMapProviderTag">KakaoMap</span>
+          <!-- Bluetooth Status & Manual Drive Control -->
+          <div class="today-toolbar">
+            <button id="btnBtStatusPill" class="bt-status-pill" title="차량 블루투스 설정">
+              <span>🔵</span>
+              <span id="btStatusLabel">차량 블루투스 미지정</span>
+            </button>
+            <button id="btnManualDrive" class="btn-primary btn-sm">▶ 수동 주행 시작</button>
+          </div>
+        </div>
+
+        <div id="todaySwipeViewport" class="swipe-viewport">
+          <div id="todaySwipeTrack" class="swipe-track">
+            <div id="todaySwipePrev" class="swipe-pane-peek prev"></div>
+            <div class="swipe-pane-current">
+              <!-- Today's Trip List -->
+              <div id="todayTripList" class="trip-list"></div>
+
+              <!-- Today Bottom KakaoMap -->
+              <div id="todayMapCard" class="map-card">
+                <div class="map-card-header">
+                  <span class="map-card-title">🗺️ 주행 경로 지도 <span id="todayMapBadge" class="trip-source-badge"></span></span>
+                  <div class="map-controls">
+                    <button id="btnTodayOsrm" class="btn-soft btn-sm hidden" title="OSRM 도로 스냅 보정">🛣️ 스냅</button>
+                    <button id="btnTodayFit" class="btn-soft btn-sm">맞춤</button>
+                    <button class="btn-soft btn-sm map-expand-btn" data-expand-map="today" data-card-id="todayMapCard" title="지도 전체화면 확대">⛶ 확대</button>
+                  </div>
+                </div>
+                <div id="todayMapCanvas" class="map-canvas"></div>
+                <div class="map-footer-note">
+                  <span id="todayMapInfo">주행 기록을 선택하면 출발지·도착지와 경로가 표시됩니다.</span>
+                  <span id="todayMapProviderTag">KakaoMap</span>
+                </div>
+              </div>
+            </div>
+            <div id="todaySwipeNext" class="swipe-pane-peek next"></div>
           </div>
         </div>
       </section>
 
       <!-- ==================== TAB 2: CALENDAR ==================== -->
       <section id="tab-calendar" class="tab-view">
-        <div class="cal-sticky-header">
+        <div class="tab-sticky-header">
           <div class="section-heading">
             <div style="min-width:0;">
               <h2 class="heading-title">캘린더</h2>
@@ -114,131 +123,141 @@
               <button id="btnCalModeList" class="seg-btn" role="tab">목록 뷰</button>
             </div>
           </div>
+          <div class="cal-month-strip">
+            <button id="btnCalPrevMonth" class="icon-nav-btn" aria-label="이전 달">‹</button>
+            <div id="calMonthLabel" class="cal-month-title">2026년 12월</div>
+            <button id="btnCalNextMonth" class="icon-nav-btn" aria-label="다음 달">›</button>
+          </div>
         </div>
 
-        <!-- Calendar View (HaruSayu minimal style) -->
-        <div id="calMonthSection">
-          <div class="card">
-            <div class="cal-header-bar">
-              <button id="btnCalPrevMonth" class="icon-nav-btn" aria-label="이전 달">‹</button>
-              <div id="calMonthLabel" class="cal-month-title">2026년 12월</div>
-              <button id="btnCalNextMonth" class="icon-nav-btn" aria-label="다음 달">›</button>
-            </div>
-            <div class="cal-weekdays">
-              <span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span>
-            </div>
-            <div id="calGrid" class="cal-grid"></div>
-          </div>
+        <div id="calSwipeViewport" class="swipe-viewport">
+          <div id="calSwipeTrack" class="swipe-track">
+            <div id="calSwipePrev" class="swipe-pane-peek prev"></div>
+            <div class="swipe-pane-current">
+              <!-- Calendar View (HaruSayu minimal style) -->
+              <div id="calMonthSection">
+                <div class="card">
+                  <div class="cal-weekdays">
+                    <span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span>
+                  </div>
+                  <div id="calGrid" class="cal-grid"></div>
+                </div>
 
-          <div class="section-heading" style="margin-top:4px;margin-bottom:8px;">
-            <span id="calSelectedDateTitle" style="font-size:14px;font-weight:800;">선택한 날짜 기록</span>
-            <span id="calSelectedDateSummary" style="font-size:12px;color:var(--muted);"></span>
-          </div>
-          <div id="calDayTripList" class="trip-list"></div>
-        </div>
+                <div class="section-heading" style="margin-top:4px;margin-bottom:8px;">
+                  <span id="calSelectedDateTitle" style="font-size:14px;font-weight:800;">선택한 날짜 기록</span>
+                  <span id="calSelectedDateSummary" style="font-size:12px;color:var(--muted);"></span>
+                </div>
+                <div id="calDayTripList" class="trip-list"></div>
+              </div>
 
-        <!-- Agenda List View -->
-        <div id="calAgendaSection" class="hidden">
-          <div class="card" style="padding:10px 14px;">
-            <div class="cal-header-bar" style="margin-bottom:0;">
-              <button id="btnAgendaPrevMonth" class="icon-nav-btn" aria-label="이전 달">‹</button>
-              <div id="agendaMonthLabel" class="cal-month-title">2026년 12월</div>
-              <button id="btnAgendaNextMonth" class="icon-nav-btn" aria-label="다음 달">›</button>
-            </div>
-          </div>
-          <div id="calAgendaList"></div>
-        </div>
+              <!-- Agenda List View -->
+              <div id="calAgendaSection" class="hidden">
+                <div id="calAgendaList"></div>
+              </div>
 
-        <!-- Single Selected Trip Map -->
-        <div id="calMapCard" class="map-card">
-          <div class="map-card-header">
-            <span class="map-card-title">📍 선택 주행 단일 경로</span>
-            <div class="map-controls">
-              <button id="btnCalFit" class="btn-soft btn-sm">맞춤</button>
-              <button class="btn-soft btn-sm map-expand-btn" data-expand-map="calendar" data-card-id="calMapCard" title="지도 전체화면 확대">⛶ 확대</button>
+              <!-- Single Selected Trip Map -->
+              <div id="calMapCard" class="map-card">
+                <div class="map-card-header">
+                  <span class="map-card-title">📍 선택 주행 단일 경로</span>
+                  <div class="map-controls">
+                    <button id="btnCalFit" class="btn-soft btn-sm">맞춤</button>
+                    <button class="btn-soft btn-sm map-expand-btn" data-expand-map="calendar" data-card-id="calMapCard" title="지도 전체화면 확대">⛶ 확대</button>
+                  </div>
+                </div>
+                <div id="calMapCanvas" class="map-canvas"></div>
+                <div class="map-footer-note">
+                  <span id="calMapInfo">캘린더 또는 목록에서 주행기록 1건을 선택해 주세요.</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div id="calMapCanvas" class="map-canvas"></div>
-          <div class="map-footer-note">
-            <span id="calMapInfo">캘린더 또는 목록에서 주행기록 1건을 선택해 주세요.</span>
+            <div id="calSwipeNext" class="swipe-pane-peek next"></div>
           </div>
         </div>
       </section>
 
       <!-- ==================== TAB 3: STATISTICS ==================== -->
       <section id="tab-stats" class="tab-view">
-        <div class="stat-period-bar">
-          <h2 class="heading-title">통계</h2>
-          <div class="segmented" role="tablist">
-            <button class="seg-btn stat-period-btn active" data-period="daily">일별</button>
-            <button class="seg-btn stat-period-btn" data-period="weekly">주간별</button>
-            <button class="seg-btn stat-period-btn" data-period="monthly">월별</button>
+        <div class="tab-sticky-header">
+          <div class="section-heading">
+            <h2 class="heading-title">통계</h2>
+            <div class="segmented" role="tablist">
+              <button class="seg-btn stat-period-btn active" data-period="daily">일별</button>
+              <button class="seg-btn stat-period-btn" data-period="weekly">주간별</button>
+              <button class="seg-btn stat-period-btn" data-period="monthly">월별</button>
+            </div>
+          </div>
+          <!-- Period Navigation (Fixed during swipe) -->
+          <div class="stat-range-strip">
+            <button id="btnStatPrev" class="icon-nav-btn" aria-label="이전 기간">‹</button>
+            <div style="text-align:center;">
+              <div id="statRangeLabel" class="stat-range-label">2026년 12월 18일</div>
+              <div id="statRangeSub" style="font-size:11.5px;color:var(--muted);">오늘</div>
+            </div>
+            <button id="btnStatNext" class="icon-nav-btn" aria-label="다음 기간">›</button>
           </div>
         </div>
 
-        <!-- Period Navigation -->
-        <div class="card stat-range-nav">
-          <button id="btnStatPrev" class="icon-nav-btn" aria-label="이전 기간">‹</button>
-          <div style="text-align:center;">
-            <div id="statRangeLabel" class="stat-range-label">2026년 12월 18일</div>
-            <div id="statRangeSub" style="font-size:11.5px;color:var(--muted);">오늘</div>
-          </div>
-          <button id="btnStatNext" class="icon-nav-btn" aria-label="다음 기간">›</button>
-        </div>
+        <div id="statSwipeViewport" class="swipe-viewport">
+          <div id="statSwipeTrack" class="swipe-track">
+            <div id="statSwipePrev" class="swipe-pane-peek prev"></div>
+            <div class="swipe-pane-current">
+              <!-- Summary Cards -->
+              <div class="stat-summary-grid">
+                <div class="stat-card wide">
+                  <div>
+                    <div class="stat-label">총 주행거리</div>
+                    <div class="stat-value"><span id="statTotalKm">0.0</span><span class="stat-sub-unit">km</span></div>
+                  </div>
+                  <div style="text-align:right;">
+                    <div class="stat-label">총 주행횟수</div>
+                    <div class="stat-value" style="color:var(--blue);"><span id="statTripCount">0</span><span class="stat-sub-unit">회</span></div>
+                  </div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-label">총 운행시간</div>
+                  <div class="stat-value" id="statTotalTime">0분</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-label">평균 / 최고속도</div>
+                  <div class="stat-value" style="font-size:17px;">
+                    <span id="statAvgSpeed">0</span><span class="stat-sub-unit">km/h</span>
+                    <span style="color:var(--muted);font-weight:400;"> / </span>
+                    <span id="statMaxSpeed" style="color:var(--red);">0</span>
+                  </div>
+                </div>
+              </div>
 
-        <!-- Summary Cards -->
-        <div class="stat-summary-grid">
-          <div class="stat-card wide">
-            <div>
-              <div class="stat-label">총 주행거리</div>
-              <div class="stat-value"><span id="statTotalKm">0.0</span><span class="stat-sub-unit">km</span></div>
-            </div>
-            <div style="text-align:right;">
-              <div class="stat-label">총 주행횟수</div>
-              <div class="stat-value" style="color:var(--blue);"><span id="statTripCount">0</span><span class="stat-sub-unit">회</span></div>
-            </div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">총 운행시간</div>
-            <div class="stat-value" id="statTotalTime">0분</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">평균 / 최고속도</div>
-            <div class="stat-value" style="font-size:17px;">
-              <span id="statAvgSpeed">0</span><span class="stat-sub-unit">km/h</span>
-              <span style="color:var(--muted);font-weight:400;"> / </span>
-              <span id="statMaxSpeed" style="color:var(--red);">0</span>
-            </div>
-          </div>
-        </div>
+              <!-- ★ Core Feature: Cumulative Overlapping Routes Map -->
+              <div id="statMapCard" class="map-card">
+                <div class="map-card-header">
+                  <span class="map-card-title">🔥 누적 주행 경로 중첩 지도</span>
+                  <div class="map-controls">
+                    <button id="btnStatFit" class="btn-soft btn-sm">맞춤</button>
+                    <button class="btn-soft btn-sm map-expand-btn" data-expand-map="stats" data-card-id="statMapCard" title="지도 전체화면 확대">⛶ 확대</button>
+                  </div>
+                </div>
+                <div id="statMapCanvas" class="map-canvas tall"></div>
+                <div class="map-footer-note">
+                  <span id="statMapInfo">선택 기간의 모든 경로가 반투명 중첩으로 표시됩니다.</span>
+                  <span class="heatmap-legend">
+                    <span>적음</span>
+                    <span class="heatmap-bar"></span>
+                    <span>자주 다닌 길</span>
+                  </span>
+                </div>
+              </div>
 
-        <!-- ★ Core Feature: Cumulative Overlapping Routes Map -->
-        <div id="statMapCard" class="map-card">
-          <div class="map-card-header">
-            <span class="map-card-title">🔥 누적 주행 경로 중첩 지도</span>
-            <div class="map-controls">
-              <button id="btnStatFit" class="btn-soft btn-sm">맞춤</button>
-              <button class="btn-soft btn-sm map-expand-btn" data-expand-map="stats" data-card-id="statMapCard" title="지도 전체화면 확대">⛶ 확대</button>
+              <!-- Period Distance Breakdown Chart -->
+              <div class="card">
+                <div class="settings-title" style="margin-bottom:4px;">
+                  <span id="statChartTitle">기간별 주행거리 추이</span>
+                  <span id="statChartUnit" style="font-size:11.5px;color:var(--muted);font-weight:600;">km</span>
+                </div>
+                <div id="statBarChart" class="bar-chart"></div>
+              </div>
             </div>
+            <div id="statSwipeNext" class="swipe-pane-peek next"></div>
           </div>
-          <div id="statMapCanvas" class="map-canvas tall"></div>
-          <div class="map-footer-note">
-            <span id="statMapInfo">선택 기간의 모든 경로가 반투명 중첩으로 표시됩니다.</span>
-            <span class="heatmap-legend">
-              <span>적음</span>
-              <span class="heatmap-bar"></span>
-              <span>자주 다닌 길</span>
-            </span>
-          </div>
-        </div>
-
-        <!-- Period Distance Breakdown Chart -->
-        <div class="card">
-          <div class="settings-title" style="margin-bottom:4px;">
-            <span id="statChartTitle">기간별 주행거리 추이</span>
-            <span id="statChartUnit" style="font-size:11.5px;color:var(--muted);font-weight:600;">km</span>
-          </div>
-          <div id="statBarChart" class="bar-chart"></div>
         </div>
       </section>
     </main>
@@ -361,7 +380,7 @@
       <div class="settings-section">
         <div class="settings-title">
           <span>🔄 최신 앱으로 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.1</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.2</span>
         </div>
         <p class="hint-text">
           고정 서명 키가 적용되어 최신 APK를 내려받아 기존 앱 삭제 없이 바로 덮어쓰기 업데이트할 수 있습니다.
@@ -480,7 +499,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.1"></script>
-  <script src="app.js?v=1.0.1"></script>
+  <script src="gpsFilter.js?v=1.0.2"></script>
+  <script src="app.js?v=1.0.2"></script>
 </body>
 </html>

@@ -277,7 +277,8 @@ button {
   color: var(--muted);
 }
 
-/* Sticky header for Calendar Tab */
+/* Sticky header for Today, Calendar, and Statistics Tabs */
+.tab-sticky-header,
 .cal-sticky-header {
   position: sticky;
   top: -14px;
@@ -288,9 +289,69 @@ button {
   border-bottom: 1px solid var(--line);
 }
 
+.tab-sticky-header .section-heading,
 .cal-sticky-header .section-heading {
   margin-bottom: 0;
   flex-wrap: nowrap;
+}
+
+.tab-sticky-header .today-toolbar {
+  margin-top: 10px;
+  margin-bottom: 0;
+}
+
+.tab-sticky-header .cal-month-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.tab-sticky-header .stat-range-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* Connected 3-Pane Horizontal Swipe Viewport */
+.swipe-viewport {
+  position: relative;
+  overflow-x: hidden;
+  width: 100%;
+  touch-action: pan-y;
+}
+
+.swipe-track {
+  position: relative;
+  width: 100%;
+  will-change: transform;
+}
+
+.swipe-pane-current {
+  width: 100%;
+}
+
+.swipe-pane-peek {
+  position: absolute;
+  top: 0;
+  width: 100%;
+  pointer-events: none;
+  opacity: 0.96;
+}
+
+.swipe-pane-peek.prev {
+  left: 0;
+  transform: translate3d(calc(-100% - 16px), 0, 0);
+}
+
+.swipe-pane-peek.next {
+  left: 0;
+  transform: translate3d(calc(100% + 16px), 0, 0);
 }
 
 .swipe-hint-bar {
