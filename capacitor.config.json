@@ -1,10 +1,10 @@
 {
   "appId": "com.drivelog.app",
   "appName": "드라이브로그",
-  "webDir": "www",
+  "webDir": "docs",
   "server": {
+    "url": "https://kig0402.github.io/drivelog/",
     "androidScheme": "https",
-    "hostname": "drivelog.app",
     "cleartext": false
   },
   "android": {

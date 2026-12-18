@@ -2649,7 +2649,7 @@
       });
     });
     document.getElementById('btnRefreshApp').addEventListener('click', async () => {
-      showToast('최신 데이터와 화면을 새로고침합니다...');
+      showToast('최신 버전을 불러오는 중입니다...');
       try {
         await pullPendingNativeTrips();
         await pushDiffToFirebase();
@@ -2657,8 +2657,15 @@
           const keys = await caches.keys();
           await Promise.all(keys.map((k) => caches.delete(k)));
         }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
       } catch {}
-      setTimeout(() => window.location.reload(), 350);
+      setTimeout(() => {
+        const base = window.location.origin + window.location.pathname;
+        window.location.replace(`${base}?refresh=${Date.now()}`);
+      }, 350);
     });
     document.getElementById('btnDownloadLatestApk').addEventListener('click', () => {
       window.open(FIXED_APK_DOWNLOAD_URL, '_blank', 'noopener');
@@ -2741,4 +2748,8 @@
   initFirebase();
   renderAll();
   initNativeBridge();
+
+  if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
+    navigator.serviceWorker.register('./sw.js?v=1.0.8').catch(() => {});
+  }
 })();

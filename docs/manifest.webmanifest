@@ -1,0 +1,16 @@
+{
+  "name": "드라이브로그 — 자동차 주행기록",
+  "short_name": "드라이브로그",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2d7ff9",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
