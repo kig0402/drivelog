@@ -58,12 +58,15 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--ink);
-  font-size: 15px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overscroll-behavior-y: contain;
   user-select: none;
   -webkit-user-select: none;
+}
+
+body {
+  font-size: 1rem;
 }
 
 input, textarea, select {
@@ -262,15 +265,40 @@ button {
 
 .heading-title {
   margin: 0;
-  font-size: 21px;
+  font-size: 1.35rem;
   font-weight: 800;
   letter-spacing: -0.4px;
+  white-space: nowrap;
 }
 
 .heading-sub {
   margin: 2px 0 0;
-  font-size: 12.5px;
+  font-size: 0.82rem;
   color: var(--muted);
+}
+
+/* Sticky header for Calendar Tab */
+.cal-sticky-header {
+  position: sticky;
+  top: -14px;
+  z-index: 15;
+  background: var(--bg);
+  margin: -14px -16px 12px;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cal-sticky-header .section-heading {
+  margin-bottom: 0;
+  flex-wrap: nowrap;
+}
+
+.swipe-hint-bar {
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin: -4px 0 10px;
+  opacity: 0.8;
 }
 
 .nav-pill-group {
@@ -429,7 +457,7 @@ button {
 }
 
 .trip-time-range {
-  font-size: 14px;
+  font-size: 0.96rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   display: flex;
@@ -476,12 +504,12 @@ button {
 }
 
 .metric-label {
-  font-size: 11px;
+  font-size: 0.74rem;
   color: var(--muted);
 }
 
 .metric-val {
-  font-size: 14.5px;
+  font-size: 1rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
@@ -529,7 +557,7 @@ button {
 .place-text {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: 0.88rem;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -589,6 +617,25 @@ button {
   overflow: hidden;
   box-shadow: var(--shadow-sm);
   margin-bottom: 12px;
+}
+
+.map-card.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  margin: 0;
+  border-radius: 0;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+
+.map-card.fullscreen .map-canvas {
+  flex: 1;
+  height: auto !important;
 }
 
 .map-card-header {
@@ -651,7 +698,7 @@ button {
   background: linear-gradient(90deg, rgba(45, 127, 249, 0.3), rgba(45, 127, 249, 0.72), #1d4ed8);
 }
 
-/* Segmented Toggle */
+/* Segmented Toggle (never wraps to 2 lines even at large font sizes) */
 .segmented {
   display: inline-flex;
   padding: 3px;
@@ -659,16 +706,19 @@ button {
   background: var(--surface-alt);
   border: 1px solid var(--line);
   gap: 3px;
+  flex-shrink: 0;
 }
 
 .seg-btn {
   border: none;
   background: transparent;
   color: var(--muted);
-  padding: 6px 13px;
+  padding: 6px 10px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: clamp(11.5px, 3.1vw, 13px);
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
@@ -712,16 +762,16 @@ button {
 }
 
 .cal-cell {
-  aspect-ratio: 1 / 1.05;
+  min-height: 54px;
   border: 1.5px solid transparent;
   border-radius: 11px;
   background: transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 2px;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 5px 2px 4px;
   position: relative;
 }
 
@@ -777,7 +827,14 @@ button {
   font-size: 9.5px;
   font-weight: 700;
   color: var(--blue);
-  line-height: 1;
+  line-height: 1.05;
+  white-space: nowrap;
+  letter-spacing: -0.3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-km-placeholder {
+  height: 10px;
 }
 
 /* Agenda View */
@@ -849,13 +906,13 @@ button {
 }
 
 .stat-label {
-  font-size: 12px;
+  font-size: 0.8rem;
   color: var(--muted);
   margin-bottom: 4px;
 }
 
 .stat-value {
-  font-size: 21px;
+  font-size: 1.4rem;
   font-weight: 800;
   letter-spacing: -0.5px;
   font-variant-numeric: tabular-nums;

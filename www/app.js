@@ -17,8 +17,11 @@
     appId: '1:638228683055:web:67a7b6f007a54d86d7e9da'
   };
 
+  const FIXED_APK_DOWNLOAD_URL = 'https://github.com/kig0402/drivelog/releases/download/latest-apk/drivelog-debug.apk';
+
   const defaultSettings = {
     themeMode: 'system', // 'system' | 'light' | 'dark'
+    fontScale: 1,        // 0.9 | 1 | 1.12 | 1.24
     autoBtTracking: true,
     targetBtAddress: '',
     targetBtName: '',
@@ -184,6 +187,14 @@
   darkMediaQuery.addEventListener('change', () => {
     if (settings.themeMode === 'system') applyTheme();
   });
+
+  function applyFontScale() {
+    const scale = Number(settings.fontScale) || 1;
+    document.documentElement.style.fontSize = `${(15 * scale).toFixed(2)}px`;
+    document.querySelectorAll('.font-opt-btn').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.fontScale) === scale);
+    });
+  }
 
   // ==================== Map Manager (KakaoMap Primary + Leaflet Fallback) ====================
   let kakaoReady = false;
@@ -784,10 +795,13 @@
         c.dateKey === calSelectedDate ? 'selected' : ''
       ].filter(Boolean).join(' ');
 
+      const kmText = info
+        ? (info.km >= 100 ? `${Math.round(info.km)}km` : `${info.km.toFixed(1)}km`)
+        : '';
       const dotsHtml = info
         ? `<div class="cal-dots">${'<span class="cal-dot"></span>'.repeat(Math.min(3, info.count))}</div>
-           <div class="cal-km-mini">${info.km >= 10 ? Math.round(info.km) : info.km.toFixed(1)}k</div>`
-        : '<div class="cal-dots"></div>';
+           <div class="cal-km-mini">${kmText}</div>`
+        : '<div class="cal-dots"></div><div class="cal-km-placeholder"></div>';
 
       return `
         <button type="button" class="${cls}" data-cal-date="${c.dateKey}">
@@ -837,22 +851,29 @@
 
   function renderCalendarAgendaView() {
     const agendaEl = document.getElementById('calAgendaList');
-    const allSorted = sortTripsDesc(store.trips);
-    if (!allSorted.length) {
+    const monthLbl = document.getElementById('agendaMonthLabel');
+    const ymPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
+    if (monthLbl) monthLbl.textContent = `${calYear}년 ${calMonth + 1}월`;
+
+    const monthSorted = sortTripsDesc(store.trips.filter((t) => String(t.date || '').startsWith(ymPrefix)));
+    if (!monthSorted.length) {
       agendaEl.innerHTML = `
         <div class="card empty-state">
           <div class="empty-state-icon">📋</div>
-          <div class="empty-state-title">저장된 주행기록이 없습니다</div>
+          <div class="empty-state-title">${calYear}년 ${calMonth + 1}월 주행기록이 없습니다</div>
+          <div class="empty-state-desc">좌우로 스와이프하거나 ‹ › 버튼으로 다른 달을 확인해 보세요.</div>
         </div>
       `;
       return;
     }
 
-    if (!selectedCalTripId) selectedCalTripId = allSorted[0].id;
+    if (!selectedCalTripId || !monthSorted.some((t) => t.id === selectedCalTripId)) {
+      selectedCalTripId = monthSorted[0].id;
+    }
 
     // Group by date
     const groups = new Map();
-    allSorted.forEach((t) => {
+    monthSorted.forEach((t) => {
       if (!groups.has(t.date)) groups.set(t.date, []);
       groups.get(t.date).push(t);
     });
@@ -1292,6 +1313,7 @@
       ? `${settings.targetBtName} (${settings.targetBtAddress})`
       : '미지정';
     applyTheme();
+    applyFontScale();
     document.getElementById('settingsModal').classList.remove('hidden');
     await refreshPermissionsUI();
   }
@@ -1635,6 +1657,7 @@
 
       const metaObj = {
         themeMode: settings.themeMode,
+        fontScale: settings.fontScale,
         autoBtTracking: settings.autoBtTracking,
         targetBtAddress: settings.targetBtAddress,
         targetBtName: settings.targetBtName,
@@ -1728,6 +1751,7 @@
         fbSyncedMetaJson = payload;
         saveSettings(true);
         applyTheme();
+        applyFontScale();
       } catch {} finally {
         fbApplyingRemote = false;
       }
@@ -1780,18 +1804,141 @@
     }
   }
 
+  // ==================== Navigation & Gesture Helpers ====================
+  function stepTodayDay(delta) {
+    const dt = parseDateKey(todayDateKey);
+    dt.setDate(dt.getDate() + delta);
+    todayDateKey = toDateKey(dt);
+    selectedTodayTripId = null;
+    renderTodayTab();
+  }
+
+  function stepCalendarMonth(delta) {
+    calMonth += delta;
+    if (calMonth < 0) { calMonth = 11; calYear--; }
+    if (calMonth > 11) { calMonth = 0; calYear++; }
+    renderCalendarTab();
+  }
+
+  function stepStatPeriod(delta) {
+    statOffset += delta;
+    renderStatsTab();
+  }
+
+  function resetCurrentTabToToday(tab) {
+    const now = new Date();
+    const nowKey = toDateKey(now);
+    const mainEl = document.getElementById('appMain');
+    if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'smooth' });
+
+    if (tab === 'today') {
+      todayDateKey = nowKey;
+      selectedTodayTripId = null;
+      renderTodayTab();
+      showToast('오늘 날짜로 이동했습니다.');
+    } else if (tab === 'calendar') {
+      calYear = now.getFullYear();
+      calMonth = now.getMonth();
+      calSelectedDate = nowKey;
+      const dayTrips = sortTripsDesc(store.trips.filter((t) => t.date === nowKey));
+      selectedCalTripId = dayTrips[0]?.id || null;
+      renderCalendarTab();
+      showToast('오늘 날짜로 이동했습니다.');
+    } else if (tab === 'stats') {
+      statOffset = 0;
+      renderStatsTab();
+      showToast('현재 기간(오늘)으로 이동했습니다.');
+    }
+  }
+
+  function attachHorizontalSwipe(el, onSwipeLeft, onSwipeRight) {
+    if (!el) return;
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+
+    el.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      // Do not hijack map panning or form inputs
+      if (e.target.closest('.map-canvas, .leaflet-container, input, textarea, select')) {
+        tracking = false;
+        return;
+      }
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      tracking = true;
+    }, { passive: true });
+
+    el.addEventListener('touchend', (e) => {
+      if (!tracking || !e.changedTouches.length) return;
+      tracking = false;
+      const dx = e.changedTouches[0].clientX - startX;
+      const dy = e.changedTouches[0].clientY - startY;
+      if (Math.abs(dx) >= 58 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+        if (dx < 0) onSwipeLeft();
+        else onSwipeRight();
+      }
+    }, { passive: true });
+  }
+
+  function toggleMapFullscreen(cardId, slot, btn) {
+    const card = document.getElementById(cardId);
+    if (!card) return;
+    const isFull = card.classList.toggle('fullscreen');
+    if (btn) btn.textContent = isFull ? '✕ 축소' : '⛶ 확대';
+    relayoutMapSlot(slot);
+    setTimeout(() => fitMapSlot(slot), 180);
+  }
+
   // ==================== Event Wiring ====================
   function bindEvents() {
-    // Bottom 3-tab navigation
+    // Bottom 3-tab navigation (re-tapping active tab resets to Today!)
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => {
-        activeTab = btn.dataset.tab;
+        const targetTab = btn.dataset.tab;
+        if (targetTab === activeTab) {
+          resetCurrentTabToToday(targetTab);
+          return;
+        }
+        activeTab = targetTab;
         document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === activeTab));
         document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${activeTab}`));
         if (activeTab === 'today') { renderTodayTab(); relayoutMapSlot('today'); }
         if (activeTab === 'calendar') { renderCalendarTab(); relayoutMapSlot('calendar'); }
         if (activeTab === 'stats') { renderStatsTab(); relayoutMapSlot('stats'); }
       });
+    });
+
+    // Horizontal swipe navigation on Today, Calendar (Calendar & Agenda), and Statistics tabs
+    attachHorizontalSwipe(
+      document.getElementById('tab-today'),
+      () => stepTodayDay(1),
+      () => stepTodayDay(-1)
+    );
+    attachHorizontalSwipe(
+      document.getElementById('tab-calendar'),
+      () => stepCalendarMonth(1),
+      () => stepCalendarMonth(-1)
+    );
+    attachHorizontalSwipe(
+      document.getElementById('tab-stats'),
+      () => stepStatPeriod(1),
+      () => stepStatPeriod(-1)
+    );
+
+    // Map fullscreen expand / collapse buttons
+    document.querySelectorAll('.map-expand-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        toggleMapFullscreen(btn.dataset.cardId, btn.dataset.expandMap, btn);
+      });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.map-card.fullscreen').forEach((card) => {
+          const btn = card.querySelector('.map-expand-btn');
+          if (btn) toggleMapFullscreen(card.id, btn.dataset.expandMap, btn);
+        });
+      }
     });
 
     // Header actions
@@ -1869,16 +2016,10 @@
       calViewMode = 'list';
       renderCalendarTab();
     });
-    document.getElementById('btnCalPrevMonth').addEventListener('click', () => {
-      calMonth--;
-      if (calMonth < 0) { calMonth = 11; calYear--; }
-      renderCalendarTab();
-    });
-    document.getElementById('btnCalNextMonth').addEventListener('click', () => {
-      calMonth++;
-      if (calMonth > 11) { calMonth = 0; calYear++; }
-      renderCalendarTab();
-    });
+    document.getElementById('btnCalPrevMonth').addEventListener('click', () => stepCalendarMonth(-1));
+    document.getElementById('btnCalNextMonth').addEventListener('click', () => stepCalendarMonth(1));
+    document.getElementById('btnAgendaPrevMonth').addEventListener('click', () => stepCalendarMonth(-1));
+    document.getElementById('btnAgendaNextMonth').addEventListener('click', () => stepCalendarMonth(1));
     document.getElementById('btnCalFit').addEventListener('click', () => fitMapSlot('calendar'));
 
     // Statistics tab controls
@@ -1940,6 +2081,30 @@
         saveSettings();
         applyTheme();
       });
+    });
+    document.querySelectorAll('.font-opt-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.fontScale = Number(btn.dataset.fontScale) || 1;
+        saveSettings();
+        applyFontScale();
+        showToast('글자 크기를 변경했습니다.');
+      });
+    });
+    document.getElementById('btnRefreshApp').addEventListener('click', async () => {
+      showToast('최신 데이터와 화면을 새로고침합니다...');
+      try {
+        await pullPendingNativeTrips();
+        await pushDiffToFirebase();
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+      } catch {}
+      setTimeout(() => window.location.reload(), 350);
+    });
+    document.getElementById('btnDownloadLatestApk').addEventListener('click', () => {
+      window.open(FIXED_APK_DOWNLOAD_URL, '_blank', 'noopener');
+      showToast('최신 APK 다운로드를 시작합니다.');
     });
 
     // Data management & GPX
@@ -2013,6 +2178,7 @@
 
   // ==================== Bootstrap ====================
   applyTheme();
+  applyFontScale();
   bindEvents();
   initFirebase();
   renderAll();
