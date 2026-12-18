@@ -603,15 +603,15 @@
         </div>
 
         <div class="trip-places">
-          <div class="place-row" data-edit-place="origin" data-trip-id="${escapeHtml(trip.id)}" title="출발지 이름 수정">
+          <div class="place-row">
             <span class="place-dot start"></span>
             <span class="place-text">${escapeHtml(originMain)}${originSub ? `<span class="place-sub">${escapeHtml(originSub)}</span>` : ''}</span>
-            <span class="place-edit-icon">수정</span>
+            <button type="button" class="place-edit-btn" data-edit-place="origin" data-trip-id="${escapeHtml(trip.id)}">수정</button>
           </div>
-          <div class="place-row" data-edit-place="destination" data-trip-id="${escapeHtml(trip.id)}" title="도착지 이름 수정">
+          <div class="place-row">
             <span class="place-dot end"></span>
             <span class="place-text">${escapeHtml(destMain)}${destSub ? `<span class="place-sub">${escapeHtml(destSub)}</span>` : ''}</span>
-            <span class="place-edit-icon">수정</span>
+            <button type="button" class="place-edit-btn" data-edit-place="destination" data-trip-id="${escapeHtml(trip.id)}">수정</button>
           </div>
         </div>
 

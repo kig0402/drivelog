@@ -19,8 +19,8 @@
   --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 18px 46px rgba(15, 23, 42, 0.22);
   --radius: 15px;
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-top: 0px;
+  --safe-bottom: 0px;
   --nav-h: 62px;
   font-family: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", system-ui, sans-serif;
 }
@@ -593,16 +593,9 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 9px;
+  padding: 5px 8px;
   border-radius: 10px;
   background: var(--surface-alt);
-  border: 1px dashed transparent;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.place-row:hover, .place-row:active {
-  border-color: var(--blue);
-  background: var(--soft);
 }
 
 .place-dot {
@@ -632,11 +625,20 @@ button {
   margin-left: 5px;
 }
 
-.place-edit-icon {
+.place-edit-btn {
   flex: none;
-  font-size: 11px;
+  border: 1px solid var(--line);
+  background: var(--paper);
   color: var(--blue);
+  font-size: 11px;
   font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+
+.place-edit-btn:active {
+  background: var(--soft);
 }
 
 .trip-card-footer {

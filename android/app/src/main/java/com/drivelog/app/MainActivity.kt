@@ -16,9 +16,8 @@ class MainActivity : BridgeActivity() {
         registerPlugin(DriveLogPlugin::class.java)
         super.onCreate(savedInstanceState)
 
-        // Ensure Android 15 (Galaxy S25) status bar & navigation bar icons are always clearly visible
-        // and content never overlaps behind the status bar / camera cutout.
-        WindowCompat.setDecorFitsSystemWindows(window, true)
+        // Android 15 edge-to-edge: draw behind system bars once and apply exact single inset padding
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         applySystemBarAppearance(isNight)
@@ -29,17 +28,18 @@ class MainActivity : BridgeActivity() {
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            WindowInsetsCompat.CONSUMED
         }
     }
 
     fun applySystemBarAppearance(isDark: Boolean) {
         runOnUiThread {
             val bgColor = if (isDark) Color.parseColor("#0F141C") else Color.parseColor("#FFFFFF")
+            window.decorView.setBackgroundColor(bgColor)
             @Suppress("DEPRECATION")
-            window.statusBarColor = bgColor
+            window.statusBarColor = Color.TRANSPARENT
             @Suppress("DEPRECATION")
-            window.navigationBarColor = bgColor
+            window.navigationBarColor = Color.TRANSPARENT
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
