@@ -786,6 +786,10 @@
   function openMemoEditModal(tripId) {
     const trip = store.trips.find((t) => t.id === tripId);
     if (!trip) return;
+    // Close detail popup if open so edit modal appears cleanly on top
+    document.getElementById('tripDetailModal')?.classList.add('hidden');
+    activeDetailTripId = null;
+
     editingMemoTripId = tripId;
     const o = trip.originName || shortAddr(trip.originAddress) || '출발';
     const d = trip.destinationName || shortAddr(trip.destinationAddress) || '도착';
@@ -793,7 +797,7 @@
       `${trip.date} · ${formatTimeHHMM(trip.startTime)}~${formatTimeHHMM(trip.endTime)} (${o} → ${d})`;
     document.getElementById('memoTextInput').value = trip.memo || '';
     document.getElementById('memoEditModal').classList.remove('hidden');
-    setTimeout(() => document.getElementById('memoTextInput').focus(), 60);
+    setTimeout(() => document.getElementById('memoTextInput').focus(), 80);
   }
 
   function saveMemoEdit(clearMemo = false) {
@@ -895,10 +899,14 @@
     const subEl = document.getElementById('todayDateLabel');
     if (relName) {
       titleEl.textContent = relName;
+      titleEl.classList.remove('is-date-only');
       subEl.textContent = formatKoreanDate(todayDateKey);
       subEl.classList.remove('hidden');
     } else {
-      titleEl.textContent = formatKoreanDate(todayDateKey);
+      const dt = parseDateKey(todayDateKey);
+      const days = ['일', '월', '화', '수', '목', '금', '토'];
+      titleEl.textContent = `${dt.getFullYear()}.${String(dt.getMonth() + 1).padStart(2, '0')}.${String(dt.getDate()).padStart(2, '0')} (${days[dt.getDay()]})`;
+      titleEl.classList.add('is-date-only');
       subEl.textContent = '';
       subEl.classList.add('hidden');
     }
@@ -1326,6 +1334,10 @@
   function openPlaceEditModal(tripId, field) {
     const trip = store.trips.find((t) => t.id === tripId);
     if (!trip) return;
+    // Close detail popup if open so edit modal appears cleanly
+    document.getElementById('tripDetailModal')?.classList.add('hidden');
+    activeDetailTripId = null;
+
     editingPlaceCtx = { tripId, field };
     const isOrigin = field === 'origin';
     document.getElementById('placeEditTitle').textContent = isOrigin ? '출발지 장소명 수정' : '도착지 장소명 수정';
@@ -2552,14 +2564,13 @@
     document.getElementById('btnCloseTripMap')?.addEventListener('click', closeTripMapPopup);
     document.getElementById('btnPopupMapFit')?.addEventListener('click', () => fitMapSlot('popup'));
 
-    // Keep bottom-sheet modals cleanly above the soft keyboard
-    if (window.visualViewport) {
+    // Keep bottom-sheet modals above keyboard in web browser (native Android handles IME insets directly)
+    if (!nativePlugin() && window.visualViewport) {
       const updateKbOffset = () => {
         const diff = Math.max(0, window.innerHeight - window.visualViewport.height - window.visualViewport.offsetTop);
         document.documentElement.style.setProperty('--kb-offset', `${Math.round(diff)}px`);
       };
       window.visualViewport.addEventListener('resize', updateKbOffset);
-      window.visualViewport.addEventListener('scroll', updateKbOffset);
     }
 
     // Calendar tab controls

@@ -265,10 +265,17 @@ button {
 
 .heading-title {
   margin: 0;
-  font-size: 1.35rem;
+  font-size: 1.3rem;
   font-weight: 800;
   letter-spacing: -0.4px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.heading-title.is-date-only {
+  font-size: 1.08rem;
+  letter-spacing: -0.5px;
 }
 
 .heading-sub {
@@ -366,6 +373,7 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .icon-nav-btn {
@@ -380,6 +388,7 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .chip-btn {
@@ -387,9 +396,11 @@ button {
   background: var(--soft);
   color: var(--blue);
   border-radius: 999px;
-  padding: 5px 11px;
+  padding: 5px 10px;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Cards */
@@ -1271,17 +1282,21 @@ button {
   height: 22px;
 }
 
-/* Modals */
+/* Modals (no backdrop-filter blur to keep Android WebView Korean IME zero-lag) */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(10, 15, 25, 0.54);
-  backdrop-filter: blur(3px);
+  background: rgba(10, 15, 25, 0.56);
   display: flex;
   align-items: flex-end;
   justify-content: center;
   z-index: 100;
   padding: 12px 12px calc(12px + var(--kb-offset, 0px));
+}
+
+#memoEditModal,
+#placeEditModal {
+  z-index: 140;
 }
 
 /* Fullscreen Trip Map Popup Modal */
