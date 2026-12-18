@@ -396,7 +396,7 @@
 
   /**
    * ★ CORE FEATURE: Render ALL trips in selected period overlapped on ONE map
-   * with translucent polylines (opacity ~0.38) for a natural frequency heatmap effect
+   * with high-readability segment-frequency thermal colors (sky -> cobalt -> orange -> red)
    * and automatic LatLngBounds fitting!
    */
   async function renderCumulativeRoutesOnMap(trips) {
@@ -411,44 +411,106 @@
       return;
     }
 
+    // Count how many distinct trips pass through each ~65m road cell
+    const cellTripSets = new Map();
+    const normalizedRoutes = [];
+    validTrips.forEach((trip, tripIdx) => {
+      const coords = window.DriveGpsFilter.normalizeCoords(trip.points);
+      if (coords.length < 2) return;
+      normalizedRoutes.push(coords);
+      for (let i = 0; i < coords.length - 1; i++) {
+        const midLat = (coords[i][0] + coords[i + 1][0]) * 0.5;
+        const midLng = (coords[i][1] + coords[i + 1][1]) * 0.5;
+        const key = `${Math.round(midLat * 1500)}_${Math.round(midLng * 1200)}`;
+        let set = cellTripSets.get(key);
+        if (!set) {
+          set = new Set();
+          cellTripSets.set(key, set);
+        }
+        set.add(tripIdx);
+      }
+    });
+
+    // 4-tier vivid frequency palette (drawn lowest -> highest so hot roads shine on top)
+    const TIERS = [
+      { color: '#38bdf8', weight: 4.5, opacity: 0.78 }, // Tier 0: 1회 (적음)
+      { color: '#2563eb', weight: 5.5, opacity: 0.86 }, // Tier 1: 2~3회 (보통)
+      { color: '#f97316', weight: 6.5, opacity: 0.90 }, // Tier 2: 4~6회 (자주)
+      { color: '#dc2626', weight: 7.5, opacity: 0.95 }  // Tier 3: 7회+ (최다)
+    ];
+
+    const getTier = (count) => {
+      if (count >= 7) return 3;
+      if (count >= 4) return 2;
+      if (count >= 2) return 1;
+      return 0;
+    };
+
+    // Group contiguous segments by tier for crisp rendering & high performance
+    const tierPolylines = [[], [], [], []];
+    normalizedRoutes.forEach((coords) => {
+      let curTier = -1;
+      let curRun = [];
+      for (let i = 0; i < coords.length - 1; i++) {
+        const a = coords[i];
+        const b = coords[i + 1];
+        const key = `${Math.round(((a[0] + b[0]) * 0.5) * 1500)}_${Math.round(((a[1] + b[1]) * 0.5) * 1200)}`;
+        const freq = cellTripSets.get(key)?.size || 1;
+        const tier = getTier(freq);
+        if (tier !== curTier) {
+          if (curRun.length >= 2) tierPolylines[curTier].push(curRun);
+          curTier = tier;
+          curRun = [a, b];
+        } else {
+          curRun.push(b);
+        }
+      }
+      if (curRun.length >= 2 && curTier >= 0) tierPolylines[curTier].push(curRun);
+    });
+
     if (infoEl) {
-      infoEl.textContent = `총 ${validTrips.length}개 주행 경로 중첩 표시 중 (자주 다닌 도로일수록 진하게 표시)`;
+      infoEl.textContent = `총 ${normalizedRoutes.length}개 주행 경로 분석 (빈도별 색상 표시)`;
     }
+
+    const isDark = resolveEffectiveTheme() === 'dark';
+    const casingColor = isDark ? '#0f141c' : '#ffffff';
 
     if (inst.provider === 'kakao') {
       const km = window.kakao.maps;
       const bounds = new km.LatLngBounds();
 
-      validTrips.forEach((trip) => {
-        const coords = window.DriveGpsFilter.normalizeCoords(trip.points);
-        if (coords.length < 2) return;
+      // 1. Subtle outline casing underneath all routes for crisp legibility
+      normalizedRoutes.forEach((coords) => {
         const path = coords.map((p) => {
           const ll = new km.LatLng(p[0], p[1]);
           bounds.extend(ll);
           return ll;
         });
-
-        // Soft outer heat glow (stacks cleanly on repeated roads)
-        const glow = new km.Polyline({
+        const casing = new km.Polyline({
           path,
           strokeWeight: 9,
-          strokeColor: '#3b8bff',
-          strokeOpacity: 0.14,
+          strokeColor: casingColor,
+          strokeOpacity: 0.55,
           strokeStyle: 'solid'
         });
-        glow.setMap(inst.map);
-        inst.overlays.push(glow);
+        casing.setMap(inst.map);
+        inst.overlays.push(casing);
+      });
 
-        // Translucent core route line (opacity 0.38 -> overlapping routes become visibly darker!)
-        const core = new km.Polyline({
-          path,
-          strokeWeight: 4.5,
-          strokeColor: '#1d4ed8',
-          strokeOpacity: 0.38,
-          strokeStyle: 'solid'
+      // 2. Frequency-colored tiers (cool -> hot on top)
+      TIERS.forEach((style, tIdx) => {
+        tierPolylines[tIdx].forEach((run) => {
+          const path = run.map((p) => new km.LatLng(p[0], p[1]));
+          const line = new km.Polyline({
+            path,
+            strokeWeight: style.weight,
+            strokeColor: style.color,
+            strokeOpacity: style.opacity,
+            strokeStyle: 'solid'
+          });
+          line.setMap(inst.map);
+          inst.overlays.push(line);
         });
-        core.setMap(inst.map);
-        inst.overlays.push(core);
       });
 
       inst.lastBounds = bounds;
@@ -457,12 +519,14 @@
     } else {
       const L = window.L;
       const allCoords = [];
-      validTrips.forEach((trip) => {
-        const coords = window.DriveGpsFilter.normalizeCoords(trip.points);
-        if (coords.length < 2) return;
+      normalizedRoutes.forEach((coords) => {
         coords.forEach((c) => allCoords.push(c));
-        L.polyline(coords, { color: '#3b8bff', weight: 9, opacity: 0.14 }).addTo(inst.layerGroup);
-        L.polyline(coords, { color: '#1d4ed8', weight: 4.5, opacity: 0.38 }).addTo(inst.layerGroup);
+        L.polyline(coords, { color: casingColor, weight: 9, opacity: 0.55 }).addTo(inst.layerGroup);
+      });
+      TIERS.forEach((style, tIdx) => {
+        tierPolylines[tIdx].forEach((run) => {
+          L.polyline(run, { color: style.color, weight: style.weight, opacity: style.opacity }).addTo(inst.layerGroup);
+        });
       });
       if (allCoords.length) {
         const bounds = L.latLngBounds(allCoords);
@@ -616,7 +680,7 @@
         </div>
 
         <div class="trip-card-footer">
-          <span>${trip.osrmMatched ? '🛣️ OSRM 도로 스냅 적용' : '✨ GPS 필터 보정 적용'}</span>
+          <button type="button" class="trip-map-btn" data-open-map="${escapeHtml(trip.id)}">🗺️ 주행지도</button>
           <div class="trip-card-actions">
             <button type="button" class="text-action-btn danger" data-delete-trip="${escapeHtml(trip.id)}">삭제</button>
           </div>
@@ -628,8 +692,15 @@
   function bindTripListEvents(container, onSelectTrip) {
     container.querySelectorAll('.trip-card').forEach((card) => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('[data-edit-place]') || e.target.closest('[data-delete-trip]')) return;
-        onSelectTrip(card.dataset.tripId);
+        if (e.target.closest('[data-edit-place]') || e.target.closest('[data-delete-trip]') || e.target.closest('[data-open-map]')) return;
+        if (onSelectTrip) onSelectTrip(card.dataset.tripId);
+      });
+    });
+
+    container.querySelectorAll('[data-open-map]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openTripMapPopup(btn.dataset.openMap);
       });
     });
 
@@ -648,6 +719,43 @@
         deleteTripById(id);
       });
     });
+  }
+
+  async function openTripMapPopup(tripId) {
+    const trip = store.trips.find((t) => t.id === tripId);
+    if (!trip) return;
+    const modal = document.getElementById('tripMapModal');
+    if (!modal) return;
+
+    const originText = trip.originName || shortAddr(trip.originAddress) || '출발지';
+    const destText = trip.destinationName || shortAddr(trip.destinationAddress) || '도착지';
+    document.getElementById('popupMapTitle').textContent = `${trip.date} · ${formatTimeHHMM(trip.startTime)} → ${formatTimeHHMM(trip.endTime)}`;
+    document.getElementById('popupMapSub').textContent = `${originText} → ${destText}`;
+    document.getElementById('popupMapDist').textContent = `${Number(trip.distanceKm || 0).toFixed(2)} km`;
+    document.getElementById('popupMapDur').textContent = formatDurationKo(trip.durationSec);
+    document.getElementById('popupMapSpeed').textContent = `${Number(trip.avgSpeedKmh || 0).toFixed(1)} / ${Number(trip.maxSpeedKmh || 0).toFixed(0)} km/h`;
+
+    modal.classList.remove('hidden');
+
+    // Auto-apply OSRM silently if enabled and not yet matched
+    if (settings.osrmEnabled && !trip.osrmMatched && navigator.onLine && Array.isArray(trip.points) && trip.points.length >= 2) {
+      const res = await window.DriveGpsFilter.snapRouteToOSRM(trip.points);
+      if (res.matched) {
+        trip.points = res.points;
+        trip.osrmMatched = true;
+        saveStore();
+      }
+    }
+
+    await renderSingleTripOnMap('popup', 'popupMapCanvas', trip);
+    setTimeout(() => {
+      relayoutMapSlot('popup');
+      fitMapSlot('popup');
+    }, 120);
+  }
+
+  function closeTripMapPopup() {
+    document.getElementById('tripMapModal')?.classList.add('hidden');
   }
 
   function deleteTripById(id) {
@@ -704,15 +812,11 @@
           <div class="empty-state-desc">차량 블루투스를 연결하거나 상단의 [수동 주행 시작]으로 기록을 남겨보세요.<br/>설정에서 테스트 샘플 데이터도 불러올 수 있습니다.</div>
         </div>
       `;
-      document.getElementById('todayMapInfo').textContent = '표시할 주행 경로가 없습니다.';
-      document.getElementById('todayMapBadge').textContent = '';
-      document.getElementById('btnTodayOsrm').classList.add('hidden');
-      ensureMap('today', 'todayMapCanvas').then((inst) => clearMapSlot(inst));
       return;
     }
 
     if (!selectedTodayTripId || !dayTrips.some((t) => t.id === selectedTodayTripId)) {
-      selectedTodayTripId = dayTrips[0].id; // Default to most recent trip
+      selectedTodayTripId = dayTrips[0].id;
     }
 
     listEl.innerHTML = dayTrips.map((t) => buildTripCardHtml(t, t.id === selectedTodayTripId, 'today')).join('');
@@ -720,17 +824,9 @@
       selectedTodayTripId = id;
       renderTodayTab();
     });
-
-    const activeTrip = dayTrips.find((t) => t.id === selectedTodayTripId) || dayTrips[0];
-    document.getElementById('todayMapBadge').textContent = `${formatTimeHHMM(activeTrip.startTime)} · ${Number(activeTrip.distanceKm).toFixed(2)}km`;
-    document.getElementById('todayMapInfo').textContent =
-      `${activeTrip.originName || shortAddr(activeTrip.originAddress) || '출발지'} → ${activeTrip.destinationName || shortAddr(activeTrip.destinationAddress) || '도착지'}`;
-    document.getElementById('btnTodayOsrm').classList.toggle('hidden', Boolean(activeTrip.osrmMatched));
-
-    renderSingleTripOnMap('today', 'todayMapCanvas', activeTrip);
   }
 
-  // ==================== TAB 2: CALENDAR (Calendar View + Agenda View + Single Map) ====================
+  // ==================== TAB 2: CALENDAR (Calendar View + Agenda View) ====================
   function renderCalendarTab() {
     document.getElementById('btnCalModeCalendar').classList.toggle('active', calViewMode === 'calendar');
     document.getElementById('btnCalModeList').classList.toggle('active', calViewMode === 'list');
@@ -742,17 +838,6 @@
       renderCalendarSelectedDayList();
     } else {
       renderCalendarAgendaView();
-    }
-
-    // Render single selected trip on Calendar Map
-    const selectedTrip = store.trips.find((t) => t.id === selectedCalTripId);
-    const infoEl = document.getElementById('calMapInfo');
-    if (selectedTrip) {
-      infoEl.textContent = `${selectedTrip.date} · ${formatTimeHHMM(selectedTrip.startTime)}~${formatTimeHHMM(selectedTrip.endTime)} (${Number(selectedTrip.distanceKm).toFixed(2)}km)`;
-      renderSingleTripOnMap('calendar', 'calMapCanvas', selectedTrip);
-    } else {
-      infoEl.textContent = '캘린더 또는 목록에서 주행기록 1건을 선택하면 해당 경로만 지도에 표시됩니다.';
-      ensureMap('calendar', 'calMapCanvas').then((inst) => clearMapSlot(inst));
     }
   }
 
@@ -2247,22 +2332,18 @@
     });
     document.getElementById('btnManualDrive').addEventListener('click', toggleManualDrive);
     document.getElementById('btnStopLiveBanner').addEventListener('click', toggleManualDrive);
-    document.getElementById('btnTodayFit').addEventListener('click', () => fitMapSlot('today'));
-    document.getElementById('btnTodayOsrm').addEventListener('click', async () => {
-      const trip = store.trips.find((t) => t.id === selectedTodayTripId);
-      if (!trip) return;
-      showToast('OSRM 도로 스냅 보정 중...');
-      const res = await window.DriveGpsFilter.snapRouteToOSRM(trip.points);
-      if (res.matched) {
-        trip.points = res.points;
-        trip.osrmMatched = true;
-        saveStore();
-        renderAll();
-        showToast('실제 도로 모양에 맞춰 경로를 보정했습니다.');
-      } else {
-        showToast('OSRM 서버 응답 없음 — 자체 GPS 보정 경로를 유지합니다.');
-      }
-    });
+    document.getElementById('btnCloseTripMap')?.addEventListener('click', closeTripMapPopup);
+    document.getElementById('btnPopupMapFit')?.addEventListener('click', () => fitMapSlot('popup'));
+
+    // Keep bottom-sheet modals cleanly above the soft keyboard
+    if (window.visualViewport) {
+      const updateKbOffset = () => {
+        const diff = Math.max(0, window.innerHeight - window.visualViewport.height - window.visualViewport.offsetTop);
+        document.documentElement.style.setProperty('--kb-offset', `${Math.round(diff)}px`);
+      };
+      window.visualViewport.addEventListener('resize', updateKbOffset);
+      window.visualViewport.addEventListener('scroll', updateKbOffset);
+    }
 
     // Calendar tab controls
     document.getElementById('btnCalModeCalendar').addEventListener('click', () => {
@@ -2281,7 +2362,6 @@
       if (calSwipeCtrl) calSwipeCtrl.animateTo('next');
       else stepCalendarMonth(1);
     });
-    document.getElementById('btnCalFit').addEventListener('click', () => fitMapSlot('calendar'));
 
     // Statistics tab controls
     document.querySelectorAll('.stat-period-btn').forEach((btn) => {

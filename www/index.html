@@ -7,7 +7,7 @@
   <title>드라이브로그 — 개인용 자동차 주행기록</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.4" />
+  <link rel="stylesheet" href="styles.css?v=1.0.5" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -87,23 +87,6 @@
             <div class="swipe-pane-current">
               <!-- Today's Trip List -->
               <div id="todayTripList" class="trip-list"></div>
-
-              <!-- Today Bottom KakaoMap -->
-              <div id="todayMapCard" class="map-card">
-                <div class="map-card-header">
-                  <span class="map-card-title">🗺️ 주행 경로 지도 <span id="todayMapBadge" class="trip-source-badge"></span></span>
-                  <div class="map-controls">
-                    <button id="btnTodayOsrm" class="btn-soft btn-sm hidden" title="OSRM 도로 스냅 보정">🛣️ 스냅</button>
-                    <button id="btnTodayFit" class="btn-soft btn-sm">맞춤</button>
-                    <button class="btn-soft btn-sm map-expand-btn" data-expand-map="today" data-card-id="todayMapCard" title="지도 전체화면 확대">⛶ 확대</button>
-                  </div>
-                </div>
-                <div id="todayMapCanvas" class="map-canvas"></div>
-                <div class="map-footer-note">
-                  <span id="todayMapInfo">주행 기록을 선택하면 출발지·도착지와 경로가 표시됩니다.</span>
-                  <span id="todayMapProviderTag">KakaoMap</span>
-                </div>
-              </div>
             </div>
             <div id="todaySwipeNext" class="swipe-pane-peek next"></div>
           </div>
@@ -150,21 +133,6 @@
               <!-- Agenda List View -->
               <div id="calAgendaSection" class="hidden">
                 <div id="calAgendaList"></div>
-              </div>
-
-              <!-- Single Selected Trip Map -->
-              <div id="calMapCard" class="map-card">
-                <div class="map-card-header">
-                  <span class="map-card-title">📍 선택 주행 단일 경로</span>
-                  <div class="map-controls">
-                    <button id="btnCalFit" class="btn-soft btn-sm">맞춤</button>
-                    <button class="btn-soft btn-sm map-expand-btn" data-expand-map="calendar" data-card-id="calMapCard" title="지도 전체화면 확대">⛶ 확대</button>
-                  </div>
-                </div>
-                <div id="calMapCanvas" class="map-canvas"></div>
-                <div class="map-footer-note">
-                  <span id="calMapInfo">캘린더 또는 목록에서 주행기록 1건을 선택해 주세요.</span>
-                </div>
               </div>
             </div>
             <div id="calSwipeNext" class="swipe-pane-peek next"></div>
@@ -368,7 +336,7 @@
       <div class="settings-section">
         <div class="settings-title">
           <span>🔄 앱 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.4</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.5</span>
         </div>
         <div class="settings-data-grid">
           <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱 새로고침</button>
@@ -470,6 +438,35 @@
     </div>
   </div>
 
+  <!-- ==================== FULLSCREEN TRIP MAP POPUP MODAL ==================== -->
+  <div id="tripMapModal" class="trip-map-modal hidden">
+    <div class="trip-map-modal-bar">
+      <div class="trip-map-modal-title-wrap">
+        <div id="popupMapTitle" class="trip-map-modal-title">주행 경로</div>
+        <div id="popupMapSub" class="trip-map-modal-sub">출발 → 도착</div>
+      </div>
+      <div class="map-controls">
+        <button id="btnPopupMapFit" class="btn-soft btn-sm">맞춤</button>
+        <button id="btnCloseTripMap" class="btn-primary btn-sm">✕ 닫기</button>
+      </div>
+    </div>
+    <div id="popupMapCanvas" class="trip-map-modal-canvas"></div>
+    <div class="trip-map-modal-footer">
+      <div>
+        <div class="trip-map-stat-lbl">주행거리</div>
+        <div id="popupMapDist" class="trip-map-stat-val">0.00 km</div>
+      </div>
+      <div>
+        <div class="trip-map-stat-lbl">소요시간</div>
+        <div id="popupMapDur" class="trip-map-stat-val">0분</div>
+      </div>
+      <div>
+        <div class="trip-map-stat-lbl">평균 / 최고</div>
+        <div id="popupMapSpeed" class="trip-map-stat-val">0 / 0 km/h</div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
@@ -481,7 +478,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.4"></script>
-  <script src="app.js?v=1.0.4"></script>
+  <script src="gpsFilter.js?v=1.0.5"></script>
+  <script src="app.js?v=1.0.5"></script>
 </body>
 </html>
