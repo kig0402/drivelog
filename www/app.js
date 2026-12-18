@@ -641,11 +641,16 @@
     const destMain = trip.destinationName || shortAddr(trip.destinationAddress) || '도착지 주소 확인 중...';
     const destSub = trip.destinationName && trip.destinationAddress ? shortAddr(trip.destinationAddress) : '';
 
+    const memoText = String(trip.memo || '').trim();
+    const memoPreviewHtml = memoText
+      ? `<div class="trip-memo-preview">📝 ${escapeHtml(memoText)}</div>`
+      : '';
+
     return `
       <article class="trip-card ${isSelected ? 'selected' : ''}" data-trip-id="${escapeHtml(trip.id)}" data-ctx="${context}">
         <div class="trip-card-top">
           <div class="trip-time-range">
-            <span>${startClock} → ${endClock}</span>
+            <span>${context === 'search' ? `${escapeHtml(trip.date)} · ` : ''}${startClock} → ${endClock}</span>
             <span class="trip-duration-badge">${durStr}</span>
           </div>
           <span class="trip-source-badge ${trip.source === 'bluetooth' ? 'bt' : ''}">${escapeHtml(srcLabel)}</span>
@@ -679,8 +684,13 @@
           </div>
         </div>
 
+        ${memoPreviewHtml}
+
         <div class="trip-card-footer">
-          <button type="button" class="trip-map-btn" data-open-map="${escapeHtml(trip.id)}">🗺️ 주행지도</button>
+          <div class="trip-card-left-actions">
+            <button type="button" class="trip-map-btn" data-open-map="${escapeHtml(trip.id)}">🗺️ 주행지도</button>
+            <button type="button" class="trip-memo-btn ${memoText ? 'has-memo' : ''}" data-edit-memo="${escapeHtml(trip.id)}">📝 ${memoText ? '메모 수정' : '메모'}</button>
+          </div>
           <div class="trip-card-actions">
             <button type="button" class="text-action-btn danger" data-delete-trip="${escapeHtml(trip.id)}">삭제</button>
           </div>
@@ -692,7 +702,12 @@
   function bindTripListEvents(container, onSelectTrip) {
     container.querySelectorAll('.trip-card').forEach((card) => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('[data-edit-place]') || e.target.closest('[data-delete-trip]') || e.target.closest('[data-open-map]')) return;
+        if (
+          e.target.closest('[data-edit-place]') ||
+          e.target.closest('[data-delete-trip]') ||
+          e.target.closest('[data-open-map]') ||
+          e.target.closest('[data-edit-memo]')
+        ) return;
         if (onSelectTrip) onSelectTrip(card.dataset.tripId);
       });
     });
@@ -701,6 +716,13 @@
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         openTripMapPopup(btn.dataset.openMap);
+      });
+    });
+
+    container.querySelectorAll('[data-edit-memo]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMemoEditModal(btn.dataset.editMemo);
       });
     });
 
@@ -756,6 +778,98 @@
 
   function closeTripMapPopup() {
     document.getElementById('tripMapModal')?.classList.add('hidden');
+  }
+
+  // ==================== Trip Memo Editor Modal ====================
+  let editingMemoTripId = null;
+
+  function openMemoEditModal(tripId) {
+    const trip = store.trips.find((t) => t.id === tripId);
+    if (!trip) return;
+    editingMemoTripId = tripId;
+    const o = trip.originName || shortAddr(trip.originAddress) || '출발';
+    const d = trip.destinationName || shortAddr(trip.destinationAddress) || '도착';
+    document.getElementById('memoEditTripSummary').textContent =
+      `${trip.date} · ${formatTimeHHMM(trip.startTime)}~${formatTimeHHMM(trip.endTime)} (${o} → ${d})`;
+    document.getElementById('memoTextInput').value = trip.memo || '';
+    document.getElementById('memoEditModal').classList.remove('hidden');
+    setTimeout(() => document.getElementById('memoTextInput').focus(), 60);
+  }
+
+  function saveMemoEdit(clearMemo = false) {
+    if (!editingMemoTripId) return;
+    const trip = store.trips.find((t) => t.id === editingMemoTripId);
+    if (!trip) return;
+    trip.memo = clearMemo ? '' : document.getElementById('memoTextInput').value.trim();
+    saveStore();
+    document.getElementById('memoEditModal').classList.add('hidden');
+    editingMemoTripId = null;
+    renderAll();
+    if (!document.getElementById('searchModal').classList.contains('hidden')) {
+      renderSearchResults();
+    }
+    showToast(clearMemo ? '메모를 삭제했습니다.' : '주행 메모를 저장했습니다.');
+  }
+
+  // ==================== Search Modal (Date / Place / Memo) ====================
+  function openSearchModal() {
+    document.getElementById('searchModal').classList.remove('hidden');
+    renderSearchResults();
+    setTimeout(() => document.getElementById('searchKeywordInput').focus(), 60);
+  }
+
+  function renderSearchResults() {
+    const kw = (document.getElementById('searchKeywordInput')?.value || '').trim().toLowerCase();
+    const dateFilter = (document.getElementById('searchDateInput')?.value || '').trim();
+    const countEl = document.getElementById('searchResultCount');
+    const listEl = document.getElementById('searchResultsList');
+    if (!listEl) return;
+
+    const allTrips = sortTripsDesc(store.trips);
+    const filtered = allTrips.filter((t) => {
+      if (dateFilter && t.date !== dateFilter) return false;
+      if (!kw) return true;
+      const haystack = [
+        t.date,
+        t.originName,
+        t.destinationName,
+        t.originAddress,
+        t.destinationAddress,
+        t.memo,
+        t.btDeviceName
+      ].filter(Boolean).join(' ').toLowerCase();
+      return haystack.includes(kw);
+    });
+
+    if (!kw && !dateFilter) {
+      countEl.textContent = `전체 주행기록 ${allTrips.length}건 (최근 순)`;
+    } else {
+      countEl.textContent = `검색 결과 ${filtered.length}건`;
+    }
+
+    if (!filtered.length) {
+      listEl.innerHTML = `
+        <div class="empty-state" style="padding:20px 10px;">
+          <div class="empty-state-title">일치하는 주행기록이 없습니다</div>
+          <div class="empty-state-desc">다른 장소명, 날짜(예: 2026-12-18) 또는 메모 키워드로 검색해 보세요.</div>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = filtered.slice(0, 50).map((t) => buildTripCardHtml(t, false, 'search')).join('');
+    bindTripListEvents(listEl, (id) => {
+      const trip = store.trips.find((t) => t.id === id);
+      if (!trip) return;
+      document.getElementById('searchModal').classList.add('hidden');
+      todayDateKey = trip.date;
+      selectedTodayTripId = trip.id;
+      activeTab = 'today';
+      document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'today'));
+      document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === 'tab-today'));
+      renderTodayTab();
+      showToast(`${trip.date} 기록으로 이동했습니다.`);
+    });
   }
 
   function deleteTripById(id) {
@@ -2128,7 +2242,7 @@
 
     const resetImmediate = () => {
       track.style.transition = 'none';
-      track.style.transform = 'translate3d(0, 0, 0)';
+      track.style.transform = '';
       prevPane.innerHTML = '';
       nextPane.innerHTML = '';
       populated = false;
@@ -2226,13 +2340,37 @@
   let calSwipeCtrl = null;
   let statSwipeCtrl = null;
 
+  const fullscreenPlaceholders = new Map();
+
   function toggleMapFullscreen(cardId, slot, btn) {
     const card = document.getElementById(cardId);
     if (!card) return;
-    const isFull = card.classList.toggle('fullscreen');
-    if (btn) btn.textContent = isFull ? '✕ 축소' : '⛶ 확대';
+    const entering = !card.classList.contains('fullscreen');
+
+    if (entering) {
+      // Portal card directly to document.body so ancestor transforms (.swipe-track) never trap position:fixed!
+      const placeholder = document.createComment(`placeholder-${cardId}`);
+      card.parentNode?.insertBefore(placeholder, card);
+      fullscreenPlaceholders.set(cardId, placeholder);
+      document.body.appendChild(card);
+      card.classList.add('fullscreen');
+      if (btn) btn.textContent = '✕ 축소';
+    } else {
+      card.classList.remove('fullscreen');
+      const placeholder = fullscreenPlaceholders.get(cardId);
+      if (placeholder && placeholder.parentNode) {
+        placeholder.parentNode.insertBefore(card, placeholder);
+        placeholder.remove();
+      }
+      fullscreenPlaceholders.delete(cardId);
+      if (btn) btn.textContent = '⛶ 확대';
+    }
+
     relayoutMapSlot(slot);
-    setTimeout(() => fitMapSlot(slot), 180);
+    setTimeout(() => {
+      relayoutMapSlot(slot);
+      fitMapSlot(slot);
+    }, 180);
   }
 
   // ==================== Event Wiring ====================
@@ -2290,6 +2428,20 @@
     });
 
     // Header actions
+    document.getElementById('btnSearch').addEventListener('click', openSearchModal);
+    document.getElementById('searchKeywordInput').addEventListener('input', renderSearchResults);
+    document.getElementById('searchDateInput').addEventListener('change', renderSearchResults);
+    document.getElementById('btnClearSearch').addEventListener('click', () => {
+      document.getElementById('searchKeywordInput').value = '';
+      document.getElementById('searchDateInput').value = '';
+      renderSearchResults();
+    });
+    document.getElementById('memoEditForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveMemoEdit(false);
+    });
+    document.getElementById('btnClearMemo').addEventListener('click', () => saveMemoEdit(true));
+
     document.getElementById('btnThemeToggle').addEventListener('click', () => {
       const order = ['system', 'light', 'dark'];
       const next = order[(order.indexOf(settings.themeMode) + 1) % order.length];
