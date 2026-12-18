@@ -887,8 +887,21 @@
   function renderTodayTab() {
     const nowKey = toDateKey(new Date());
     const isNow = todayDateKey === nowKey;
-    document.getElementById('todayTitle').textContent = isNow ? '오늘' : todayDateKey.slice(5).replace('-', '월 ') + '일';
-    document.getElementById('todayDateLabel').textContent = formatKoreanDate(todayDateKey);
+    const diffDays = Math.round((parseDateKey(todayDateKey) - parseDateKey(nowKey)) / 86400000);
+    const relativeNames = { '-2': '그저께', '-1': '어제', '0': '오늘', '1': '내일', '2': '모레' };
+    const relName = relativeNames[String(diffDays)];
+
+    const titleEl = document.getElementById('todayTitle');
+    const subEl = document.getElementById('todayDateLabel');
+    if (relName) {
+      titleEl.textContent = relName;
+      subEl.textContent = formatKoreanDate(todayDateKey);
+      subEl.classList.remove('hidden');
+    } else {
+      titleEl.textContent = formatKoreanDate(todayDateKey);
+      subEl.textContent = '';
+      subEl.classList.add('hidden');
+    }
     document.getElementById('btnTodayBackToNow').classList.toggle('hidden', isNow);
 
     // Bluetooth pill status
@@ -1091,6 +1104,50 @@
     });
   }
 
+  function buildCompactAgendaItemHtml(t) {
+    const startClock = formatTimeHHMM(t.startTime);
+    const endClock = formatTimeHHMM(t.endTime);
+    const origin = t.originName || shortAddr(t.originAddress) || '출발지';
+    const dest = t.destinationName || shortAddr(t.destinationAddress) || '도착지';
+    const hasMemo = Boolean(String(t.memo || '').trim());
+    return `
+      <button type="button" class="agenda-compact-item" data-agenda-detail="${escapeHtml(t.id)}">
+        <div class="agenda-compact-top">
+          <span class="agenda-compact-time">${startClock} → ${endClock}${hasMemo ? ' 📝' : ''}</span>
+          <span class="agenda-compact-km">${Number(t.distanceKm || 0).toFixed(1)} km</span>
+        </div>
+        <div class="agenda-compact-route">${escapeHtml(origin)} → ${escapeHtml(dest)}</div>
+      </button>
+    `;
+  }
+
+  let activeDetailTripId = null;
+
+  function openTripDetailModal(tripId) {
+    const trip = store.trips.find((t) => t.id === tripId);
+    if (!trip) return;
+    activeDetailTripId = tripId;
+    document.getElementById('tripDetailTitle').textContent = `${formatKoreanDate(trip.date)}`;
+    const bodyEl = document.getElementById('tripDetailBody');
+    bodyEl.innerHTML = buildTripCardHtml(trip, false, 'detail');
+    bindTripListEvents(bodyEl, null);
+    document.getElementById('tripDetailModal').classList.remove('hidden');
+  }
+
+  function refreshTripDetailModalIfOpen() {
+    const modal = document.getElementById('tripDetailModal');
+    if (!modal || modal.classList.contains('hidden') || !activeDetailTripId) return;
+    const trip = store.trips.find((t) => t.id === activeDetailTripId);
+    if (!trip) {
+      modal.classList.add('hidden');
+      activeDetailTripId = null;
+      return;
+    }
+    const bodyEl = document.getElementById('tripDetailBody');
+    bodyEl.innerHTML = buildTripCardHtml(trip, false, 'detail');
+    bindTripListEvents(bodyEl, null);
+  }
+
   function renderCalendarAgendaView() {
     const agendaEl = document.getElementById('calAgendaList');
     document.getElementById('calMonthLabel').textContent = `${calYear}년 ${calMonth + 1}월`;
@@ -1106,10 +1163,6 @@
         </div>
       `;
       return;
-    }
-
-    if (!selectedCalTripId || !monthSorted.some((t) => t.id === selectedCalTripId)) {
-      selectedCalTripId = monthSorted[0].id;
     }
 
     // Group by date
@@ -1128,17 +1181,16 @@
             <span>${formatKoreanDate(dateKey)}</span>
             <span class="agenda-date-total">${trips.length}회 · ${sumKm.toFixed(1)} km</span>
           </div>
-          <div class="trip-list">
-            ${trips.map((t) => buildTripCardHtml(t, t.id === selectedCalTripId, 'agenda')).join('')}
+          <div class="agenda-compact-list">
+            ${trips.map((t) => buildCompactAgendaItemHtml(t)).join('')}
           </div>
         </div>
       `;
     });
 
     agendaEl.innerHTML = html;
-    bindTripListEvents(agendaEl, (id) => {
-      selectedCalTripId = id;
-      renderCalendarTab();
+    agendaEl.querySelectorAll('[data-agenda-detail]').forEach((btn) => {
+      btn.addEventListener('click', () => openTripDetailModal(btn.dataset.agendaDetail));
     });
   }
 
@@ -1265,6 +1317,7 @@
     renderCalendarTab();
     renderStatsTab();
     updateLiveBannerUI();
+    refreshTripDetailModalIfOpen();
   }
 
   // ==================== Place Alias Editor Modal ====================
@@ -1553,6 +1606,8 @@
     document.getElementById('settingsSelectedBt').textContent = settings.targetBtAddress
       ? `${settings.targetBtName} (${settings.targetBtAddress})`
       : '미지정';
+    document.getElementById('btDeviceList').classList.add('hidden');
+    document.getElementById('btnLoadPairedBt').textContent = '페어링 목록';
     applyTheme();
     applyFontScale();
     document.getElementById('settingsModal').classList.remove('hidden');
@@ -1592,9 +1647,18 @@
     } catch {}
   }
 
-  async function loadPairedBluetoothList() {
-    const np = nativePlugin();
+  async function loadPairedBluetoothList(forceRefresh = false) {
     const listEl = document.getElementById('btDeviceList');
+    const toggleBtn = document.getElementById('btnLoadPairedBt');
+
+    // Toggle closed if already open
+    if (!forceRefresh && !listEl.classList.contains('hidden')) {
+      listEl.classList.add('hidden');
+      if (toggleBtn) toggleBtn.textContent = '페어링 목록';
+      return;
+    }
+
+    const np = nativePlugin();
     if (!np) {
       showToast('페어링된 블루투스 목록은 안드로이드 APK 앱에서 조회할 수 있습니다.');
       return;
@@ -1603,6 +1667,7 @@
       const res = await np.getPairedBluetoothDevices();
       const devices = Array.isArray(res?.devices) ? res.devices : [];
       listEl.classList.remove('hidden');
+      if (toggleBtn) toggleBtn.textContent = '목록 닫기';
       if (!devices.length) {
         listEl.innerHTML = '<div class="hint-text">페어링된 블루투스 기기가 없습니다. 휴대폰 설정에서 먼저 차량을 페어링해 주세요.</div>';
         return;
@@ -1614,7 +1679,7 @@
             <div class="bt-device-name">${escapeHtml(d.name)}</div>
             <div class="bt-device-mac">${escapeHtml(d.address)}</div>
           </div>
-          <span style="font-size:12px;font-weight:700;color:var(--blue);">
+          <span style="font-size:12px;font-weight:700;color:var(--blue);white-space:nowrap;">
             ${d.address === settings.targetBtAddress ? '선택됨' : '지정'}
           </span>
         </button>
@@ -1629,13 +1694,13 @@
           settings.targetBtName = name;
           saveSettings();
           document.getElementById('settingsSelectedBt').textContent = `${name} (${address})`;
-          loadPairedBluetoothList();
+          loadPairedBluetoothList(true);
           renderTodayTab();
           showToast(`'${name}'을(를) 내 차량 블루투스로 지정했습니다.`);
         });
       });
     } catch (e) {
-      showToast('먼저 [1. 기본 권한 요청]으로 근처 기기(블루투스) 권한을 허용해 주세요.');
+      showToast('먼저 [1. 기본 권한]으로 근처 기기(블루투스) 권한을 허용해 주세요.');
     }
   }
 
@@ -2141,7 +2206,7 @@
               <span>${formatKoreanDate(dk)}</span>
               <span class="agenda-date-total">${trips.length}회 · ${sumKm.toFixed(1)} km</span>
             </div>
-            <div class="trip-list">${trips.map((t) => buildTripCardHtml(t, false, 'peek')).join('')}</div>
+            <div class="agenda-compact-list">${trips.map((t) => buildCompactAgendaItemHtml(t)).join('')}</div>
           </div>
         `;
       });
@@ -2545,7 +2610,7 @@
       settings.osrmEnabled = e.target.checked;
       saveSettings();
     });
-    document.getElementById('btnLoadPairedBt').addEventListener('click', loadPairedBluetoothList);
+    document.getElementById('btnLoadPairedBt').addEventListener('click', () => loadPairedBluetoothList(false));
     document.getElementById('btnRefreshPerms').addEventListener('click', refreshPermissionsUI);
     document.getElementById('btnReqBasePerms').addEventListener('click', async () => {
       const np = nativePlugin();

@@ -1039,6 +1039,62 @@ button {
   color: var(--blue);
 }
 
+.agenda-compact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.agenda-compact-item {
+  width: 100%;
+  text-align: left;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 13px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.agenda-compact-item:active {
+  border-color: var(--blue);
+  background: var(--soft);
+}
+
+.agenda-compact-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agenda-compact-time {
+  font-size: 0.88rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.agenda-compact-km {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--blue);
+  background: var(--soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.agenda-compact-route {
+  font-size: 0.84rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Statistics Tab */
 .stat-period-bar {
   display: flex;
@@ -1366,6 +1422,18 @@ button {
   justify-content: space-between;
   gap: 10px;
   margin: 8px 0;
+}
+
+.setting-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setting-row button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .perm-item {
