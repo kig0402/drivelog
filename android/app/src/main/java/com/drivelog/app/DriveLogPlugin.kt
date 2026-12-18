@@ -330,6 +330,16 @@ class DriveLogPlugin : Plugin() {
         call.resolve(JSObject().put("saved", uid.isNotBlank() && refreshToken.isNotBlank()))
     }
 
+    @PluginMethod
+    fun setSystemBarTheme(call: PluginCall) {
+        val isDark = call.getBoolean("isDark") ?: false
+        val act = activity
+        if (act is MainActivity) {
+            act.applySystemBarAppearance(isDark)
+        }
+        call.resolve(JSObject().put("isDark", isDark))
+    }
+
     private fun hasPerm(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 }

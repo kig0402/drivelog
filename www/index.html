@@ -7,7 +7,7 @@
   <title>드라이브로그 — 개인용 자동차 주행기록</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.2" />
+  <link rel="stylesheet" href="styles.css?v=1.0.3" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -309,12 +309,9 @@
             <span class="slider"></span>
           </label>
         </div>
-        <p class="hint-text">
-          지정한 차량 블루투스가 연결(ACL_CONNECTED)되면 앱이 꺼져 있어도 네이티브 Foreground Service가 자동으로 주행 기록을 시작하고, 시동을 꺼서 연결이 해제되면 자동 종료·Firebase 저장됩니다.
-        </p>
         <div class="setting-row">
-          <span style="font-size:13px;">현재 지정 차량: <strong id="settingsSelectedBt">미지정</strong></span>
-          <button id="btnLoadPairedBt" class="btn-soft btn-sm">페어링 목록 불러오기</button>
+          <span style="font-size:13px;">지정 차량: <strong id="settingsSelectedBt">미지정</strong></span>
+          <button id="btnLoadPairedBt" class="btn-soft btn-sm">페어링 목록</button>
         </div>
         <div id="btDeviceList" class="bt-device-list hidden"></div>
       </div>
@@ -322,12 +319,9 @@
       <!-- 2. Android 15 (Galaxy S25) Permissions & Battery Optimization -->
       <div class="settings-section">
         <div class="settings-title">
-          <span>🛡️ 갤럭시 S25 (Android 15+) 권한 및 배터리 설정</span>
+          <span>🛡️ 권한 및 배터리 설정</span>
           <button id="btnRefreshPerms" class="btn-soft btn-sm">상태 확인</button>
         </div>
-        <p class="hint-text">
-          화면 꺼짐·앱 완전 종료 상태에서도 백그라운드 GPS가 끊기지 않으려면 아래 권한과 <strong>배터리 사용량 제한 없음</strong>이 모두 허용되어야 합니다.
-        </p>
         <div id="permChecklist">
           <div class="perm-item"><span>위치 권한 (정확한 위치)</span><span id="permFine" class="perm-badge need">확인 필요</span></div>
           <div class="perm-item"><span>항상 허용 (백그라운드 위치)</span><span id="permBg" class="perm-badge need">확인 필요</span></div>
@@ -336,8 +330,8 @@
           <div class="perm-item"><span>배터리 최적화 제외 (제한 없음)</span><span id="permBattery" class="perm-badge need">확인 필요</span></div>
         </div>
         <div class="btn-row">
-          <button id="btnReqBasePerms" class="btn-primary btn-sm">1. 기본 권한 요청</button>
-          <button id="btnReqBgPerm" class="btn-soft btn-sm">2. 위치 '항상 허용'</button>
+          <button id="btnReqBasePerms" class="btn-primary btn-sm">1. 기본 권한</button>
+          <button id="btnReqBgPerm" class="btn-soft btn-sm">2. 위치 항상 허용</button>
           <button id="btnReqBattery" class="btn-soft btn-sm">3. 배터리 제한 해제</button>
         </div>
       </div>
@@ -345,15 +339,12 @@
       <!-- 3. GPS Smoothing & OSRM Road Snapping -->
       <div class="settings-section">
         <div class="settings-title">
-          <span>🛣️ 경로 보정 (OSRM 도로 스냅)</span>
+          <span>🛣️ OSRM 도로 스냅 보정</span>
           <label class="switch">
             <input type="checkbox" id="chkOsrmEnabled" checked />
             <span class="slider"></span>
           </label>
         </div>
-        <p class="hint-text">
-          수집 단계 노이즈 필터링(정확도 25m / 저속 3km/h 미만 제거)과 Kalman·Douglas-Peucker 보정에 더해, 무료 오픈소스 OSRM Match API로 실제 도로 모양에 맞게 경로를 보정합니다. (오프라인·실패 시 자체 보정 경로로 자동 폴백)
-        </p>
       </div>
 
       <!-- 4. Theme & Font Size -->
@@ -379,26 +370,23 @@
       <!-- 4.5 App Refresh & Fixed-URL APK Update -->
       <div class="settings-section">
         <div class="settings-title">
-          <span>🔄 최신 앱으로 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.2</span>
+          <span>🔄 앱 새로고침 · 업데이트</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.3</span>
         </div>
-        <p class="hint-text">
-          고정 서명 키가 적용되어 최신 APK를 내려받아 기존 앱 삭제 없이 바로 덮어쓰기 업데이트할 수 있습니다.
-        </p>
-        <div class="btn-row">
-          <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱으로 새로고침</button>
-          <button id="btnDownloadLatestApk" class="btn-soft btn-sm">⬇️ 최신 APK 다운로드</button>
+        <div class="settings-data-grid">
+          <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱 새로고침</button>
+          <button id="btnDownloadLatestApk" class="btn-soft btn-sm">⬇️ 최신 APK 받기</button>
         </div>
       </div>
 
       <!-- 5. Data Management & Auxiliary Tools -->
       <div class="settings-section">
         <div class="settings-title"><span>💾 데이터 관리 및 보조 기능</span></div>
-        <div class="btn-row">
-          <button id="btnExportJson" class="btn-soft btn-sm">📤 JSON 백업 내보내기</button>
-          <button id="btnImportJson" class="btn-soft btn-sm">📥 JSON 복원 불러오기</button>
-          <button id="btnImportGpx" class="btn-soft btn-sm">🗺️ GPX 파일 불러오기</button>
-          <button id="btnLoadDemo" class="btn-soft btn-sm">✨ 테스트 샘플 데이터</button>
+        <div class="settings-data-grid">
+          <button id="btnExportJson" class="btn-soft btn-sm">📤 JSON 백업</button>
+          <button id="btnImportJson" class="btn-soft btn-sm">📥 JSON 불러오기</button>
+          <button id="btnImportGpx" class="btn-soft btn-sm span-2">🗺️ GPX 파일 불러오기</button>
+          <button id="btnLoadDemo" class="btn-soft btn-sm span-2">✨ 테스트 샘플 데이터</button>
         </div>
         <input type="file" id="jsonFileInput" accept=".json,application/json" class="hidden" />
         <input type="file" id="gpxFileInput" accept=".gpx,application/gpx+xml,text/xml" class="hidden" />
@@ -406,10 +394,7 @@
 
       <!-- 6. KakaoMap Domain Info -->
       <div class="settings-section">
-        <div class="settings-title"><span>🗺️ 카카오맵 WebView 플랫폼 등록 주소</span></div>
-        <p class="hint-text">
-          카카오 개발자 콘솔 → 내 애플리케이션 → 앱 설정 → 플랫폼 → Web 사이트 도메인에 아래 주소를 등록하면 앱 내 카카오맵과 주소 변환이 정상 작동합니다.
-        </p>
+        <div class="settings-title"><span>🗺️ 카카오맵 플랫폼 주소</span></div>
         <div class="code-box">https://drivelog.app</div>
       </div>
     </div>
@@ -499,7 +484,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.2"></script>
-  <script src="app.js?v=1.0.2"></script>
+  <script src="gpsFilter.js?v=1.0.3"></script>
+  <script src="app.js?v=1.0.3"></script>
 </body>
 </html>

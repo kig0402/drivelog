@@ -172,6 +172,11 @@
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) metaTheme.setAttribute('content', eff === 'dark' ? '#0f141c' : '#ffffff');
 
+    const np = nativePlugin();
+    if (np && typeof np.setSystemBarTheme === 'function') {
+      try { np.setSystemBarTheme({ isDark: eff === 'dark' }); } catch {}
+    }
+
     const icon = document.getElementById('themeIcon');
     if (icon) {
       icon.innerHTML = eff === 'dark'
@@ -751,6 +756,43 @@
     }
   }
 
+  // Korean Public Holidays (fixed + 2025~2028 lunar & substitute holidays)
+  const KR_FIXED_HOLIDAYS = new Set([
+    '01-01', // 신정
+    '03-01', // 삼일절
+    '05-05', // 어린이날
+    '06-06', // 현충일
+    '08-15', // 광복절
+    '10-03', // 개천절
+    '10-09', // 한글날
+    '12-25'  // 성탄절
+  ]);
+  const KR_EXTRA_HOLIDAYS = new Set([
+    // 2025
+    '2025-01-28', '2025-01-29', '2025-01-30', '2025-03-03', '2025-05-06',
+    '2025-10-05', '2025-10-06', '2025-10-07', '2025-10-08',
+    // 2026
+    '2026-02-16', '2026-02-17', '2026-02-18', '2026-03-02', '2026-05-24', '2026-05-25',
+    '2026-06-03', '2026-08-17', '2026-09-24', '2026-09-25', '2026-09-26', '2026-10-05',
+    // 2027
+    '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-05-13',
+    '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11',
+    // 2028
+    '2028-01-26', '2028-01-27', '2028-01-28', '2028-05-02', '2028-10-02', '2028-10-04'
+  ]);
+
+  function isKoreanHoliday(dateKey) {
+    if (!dateKey || dateKey.length < 10) return false;
+    return KR_FIXED_HOLIDAYS.has(dateKey.slice(5)) || KR_EXTRA_HOLIDAYS.has(dateKey);
+  }
+
+  function getCalDayColorClass(dateKey) {
+    const dow = parseDateKey(dateKey).getDay();
+    if (dow === 0 || isKoreanHoliday(dateKey)) return 'sun-holiday';
+    if (dow === 6) return 'sat';
+    return '';
+  }
+
   function renderCalendarMonthGrid() {
     document.getElementById('calMonthLabel').textContent = `${calYear}년 ${calMonth + 1}월`;
 
@@ -803,9 +845,10 @@
            <div class="cal-km-mini">${kmText}</div>`
         : '<div class="cal-dots"></div><div class="cal-km-placeholder"></div>';
 
+      const dayColorCls = getCalDayColorClass(c.dateKey);
       return `
         <button type="button" class="${cls}" data-cal-date="${c.dateKey}">
-          <span class="cal-day-num">${c.dayNum}</span>
+          <span class="cal-day-num ${dayColorCls}">${c.dayNum}</span>
           ${dotsHtml}
         </button>
       `;
@@ -1937,7 +1980,8 @@
       const dotsHtml = info
         ? `<div class="cal-dots">${'<span class="cal-dot"></span>'.repeat(Math.min(3, info.count))}</div><div class="cal-km-mini">${kmText}</div>`
         : '<div class="cal-dots"></div><div class="cal-km-placeholder"></div>';
-      return `<div class="${cls}"><span class="cal-day-num">${c.dayNum}</span>${dotsHtml}</div>`;
+      const dayColorCls = getCalDayColorClass(c.dateKey);
+      return `<div class="${cls}"><span class="cal-day-num ${dayColorCls}">${c.dayNum}</span>${dotsHtml}</div>`;
     }).join('');
     return `
       <div class="card">

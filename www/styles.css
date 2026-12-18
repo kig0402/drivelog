@@ -866,6 +866,20 @@ button {
   line-height: 1;
 }
 
+.cal-day-num.sat {
+  color: var(--blue);
+}
+
+.cal-day-num.sun-holiday {
+  color: var(--red);
+}
+
+.cal-cell.today .cal-day-num {
+  font-weight: 900;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .cal-dots {
   display: flex;
   gap: 2px;
@@ -1248,6 +1262,23 @@ button {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+
+.settings-data-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.settings-data-grid button {
+  width: 100%;
+  justify-content: center;
+  padding: 10px 10px;
+}
+
+.settings-data-grid .span-2 {
+  grid-column: span 2;
 }
 
 /* Forms */
