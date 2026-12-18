@@ -1,0 +1,15 @@
+{
+  "appId": "com.drivelog.app",
+  "appName": "드라이브로그",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "drivelog.app",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": true
+  }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal steering/car route icon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,54 L39,40 C40.2,37 43,35 46.2,35 L61.8,35 C65,35 67.8,37 69,40 L74,54 C76.5,55 78,57.4 78,60 L78,70 C78,72.2 76.2,74 74,74 L72,74 C69.8,74 68,72.2 68,70 L68,68 L40,68 L40,70 C40,72.2 38.2,74 36,74 L34,74 C31.8,74 30,72.2 30,70 L30,60 C30,57.4 31.5,55 34,54 Z M44,41 L40.5,51 L67.5,51 L64,41 Z M38,61 C39.7,61 41,59.7 41,58 C41,56.3 39.7,55 38,55 C36.3,55 35,56.3 35,58 C35,59.7 36.3,61 38,61 Z M70,61 C71.7,61 73,59.7 73,58 C73,56.3 71.7,55 70,55 C68.3,55 67,56.3 67,58 C67,59.7 68.3,61 70,61 Z" />
+</vector>

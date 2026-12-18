@@ -1,0 +1,18 @@
+{
+  "name": "drivelog",
+  "version": "1.0.0",
+  "description": "드라이브로그 (DriveLog) — 개인용 자동차 주행기록 안드로이드 앱 (Capacitor + KakaoMap + Firebase)",
+  "private": true,
+  "scripts": {
+    "cap:copy": "npx cap copy android",
+    "cap:sync": "npx cap sync android",
+    "android:build": "cd android && ./gradlew assembleDebug --no-daemon"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.2"
+  }
+}

@@ -1,0 +1,653 @@
+package com.drivelog.app
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class DriveTrackingService : Service() {
+
+    companion object {
+        private const val TAG = "DriveTrackingService"
+        private const val CHANNEL_ID = "drivelog_tracking_channel"
+        private const val NOTIF_ID = 41025
+
+        const val ACTION_START_AUTO = "com.drivelog.app.ACTION_START_AUTO"
+        const val ACTION_START_MANUAL = "com.drivelog.app.ACTION_START_MANUAL"
+        const val ACTION_STOP_AND_SAVE = "com.drivelog.app.ACTION_STOP_AND_SAVE"
+
+        const val BROADCAST_TRIP_FINISHED = "com.drivelog.app.TRIP_FINISHED"
+        const val BROADCAST_LIVE_UPDATE = "com.drivelog.app.LIVE_UPDATE"
+
+        const val EXTRA_SOURCE = "source"
+        const val EXTRA_BT_NAME = "bt_name"
+        const val EXTRA_TRIP_JSON = "trip_json"
+
+        // Collection-stage GPS noise filtering thresholds (tuned for driving)
+        private const val MAX_ACCURACY_METERS = 25.0f
+        private const val MIN_SPEED_MPS = 0.83f       // ~3.0 km/h (filter stationary/crawl drift)
+        private const val MAX_SPEED_MPS = 55.6f       // ~200 km/h (filter GPS teleports/spikes)
+        private const val MIN_DISTANCE_METERS = 6.0   // minimum movement between accepted points
+        private const val STATIONARY_OVERRIDE_M = 18.0 // accept if moved >=18m even if speed field is 0
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var currentTripId: String = ""
+            private set
+
+        @Volatile
+        var currentStartTimeMs: Long = 0L
+            private set
+
+        @Volatile
+        var currentDistanceMeters: Double = 0.0
+            private set
+
+        @Volatile
+        var currentSpeedKmh: Double = 0.0
+            private set
+
+        @Volatile
+        var currentMaxSpeedKmh: Double = 0.0
+            private set
+
+        @Volatile
+        var currentSource: String = "manual"
+            private set
+
+        @Volatile
+        var currentBtName: String = ""
+            private set
+
+        private val pointsLock = Any()
+        private val livePoints = mutableListOf<DoubleArray>() // [lat, lng, tsMs, speedKmh, accuracyM]
+
+        fun getLiveSnapshot(): JSONObject {
+            val ptsArr = JSONArray()
+            synchronized(pointsLock) {
+                // Return up to last 400 points for live preview
+                val step = max(1, livePoints.size / 400)
+                var i = 0
+                while (i < livePoints.size) {
+                    val p = livePoints[i]
+                    ptsArr.put(JSONArray().apply {
+                        put(p[0])
+                        put(p[1])
+                    })
+                    i += step
+                }
+            }
+            val nowMs = System.currentTimeMillis()
+            val elapsedSec = if (isRunning && currentStartTimeMs > 0) ((nowMs - currentStartTimeMs) / 1000L).coerceAtLeast(0L) else 0L
+            return JSONObject().apply {
+                put("active", isRunning)
+                put("tripId", currentTripId)
+                put("startTimeMs", currentStartTimeMs)
+                put("elapsedSec", elapsedSec)
+                put("distanceKm", (currentDistanceMeters / 1000.0))
+                put("currentSpeedKmh", currentSpeedKmh)
+                put("maxSpeedKmh", currentMaxSpeedKmh)
+                put("pointCount", synchronized(pointsLock) { livePoints.size })
+                put("source", currentSource)
+                put("btDeviceName", currentBtName)
+                put("points", ptsArr)
+            }
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var fusedClient: FusedLocationProviderClient? = null
+    private var locationCallback: LocationCallback? = null
+    private var fallbackLocationManager: LocationManager? = null
+    private var fallbackListener: LocationListener? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private var lastAcceptedLocation: Location? = null
+    private var rawPointCount: Int = 0
+    private var checkpointCounter: Int = 0
+
+    private val notifTicker = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            updateNotification()
+            sendLiveUpdateBroadcast()
+            mainHandler.postDelayed(this, 3000L)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        fusedClient = LocationServices.getFusedLocationProviderClient(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+
+        if (action == ACTION_STOP_AND_SAVE) {
+            stopAndSaveTrip()
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_START_AUTO || action == ACTION_START_MANUAL) {
+            if (!isRunning) {
+                val src = intent.getStringExtra(EXTRA_SOURCE)
+                    ?: if (action == ACTION_START_AUTO) "bluetooth" else "manual"
+                val bt = intent.getStringExtra(EXTRA_BT_NAME)
+                    ?: DrivePrefs.getTargetBtName(this)
+                startNewTrip(src, bt)
+            } else {
+                Log.d(TAG, "Service already tracking; ignoring duplicate start.")
+                startForegroundSafe()
+            }
+            return START_STICKY
+        }
+
+        // System restarted START_STICKY service with null intent -> restore checkpoint if active
+        if (intent == null && DrivePrefs.isTrackingActive(this)) {
+            restoreFromCheckpointAndResume()
+            return START_STICKY
+        }
+
+        stopSelf()
+        return START_NOT_STICKY
+    }
+
+    private fun startNewTrip(source: String, btName: String) {
+        currentTripId = "trip-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}"
+        currentStartTimeMs = System.currentTimeMillis()
+        currentDistanceMeters = 0.0
+        currentSpeedKmh = 0.0
+        currentMaxSpeedKmh = 0.0
+        currentSource = source
+        currentBtName = btName
+        lastAcceptedLocation = null
+        rawPointCount = 0
+        checkpointCounter = 0
+
+        synchronized(pointsLock) {
+            livePoints.clear()
+        }
+
+        isRunning = true
+        DrivePrefs.setTrackingActive(this, true)
+        acquireWakeLock()
+        startForegroundSafe()
+        startLocationUpdates()
+        saveCheckpoint()
+
+        mainHandler.removeCallbacks(notifTicker)
+        mainHandler.postDelayed(notifTicker, 3000L)
+        sendLiveUpdateBroadcast()
+        Log.i(TAG, "Started drive tracking id=$currentTripId source=$source bt=$btName")
+    }
+
+    private fun restoreFromCheckpointAndResume() {
+        val cp = DrivePrefs.loadActiveTripCheckpoint(this)
+        if (cp == null) {
+            DrivePrefs.setTrackingActive(this, false)
+            stopSelf()
+            return
+        }
+        currentTripId = cp.optString("id", "trip-${System.currentTimeMillis()}")
+        currentStartTimeMs = cp.optLong("startTimeMs", System.currentTimeMillis())
+        currentDistanceMeters = cp.optDouble("distanceM", 0.0)
+        currentMaxSpeedKmh = cp.optDouble("maxSpeedKmh", 0.0)
+        currentSource = cp.optString("source", "bluetooth")
+        currentBtName = cp.optString("btDeviceName", "")
+        rawPointCount = cp.optInt("rawPointCount", 0)
+
+        synchronized(pointsLock) {
+            livePoints.clear()
+            val arr = cp.optJSONArray("points")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONArray(i) ?: continue
+                    if (p.length() >= 2) {
+                        livePoints.add(
+                            doubleArrayOf(
+                                p.optDouble(0),
+                                p.optDouble(1),
+                                p.optDouble(2, currentStartTimeMs.toDouble()),
+                                p.optDouble(3, 0.0),
+                                p.optDouble(4, 10.0)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        isRunning = true
+        acquireWakeLock()
+        startForegroundSafe()
+        startLocationUpdates()
+        mainHandler.removeCallbacks(notifTicker)
+        mainHandler.postDelayed(notifTicker, 3000L)
+        Log.i(TAG, "Restored START_STICKY drive tracking id=$currentTripId points=${livePoints.size}")
+    }
+
+    private fun startForegroundSafe() {
+        val notif = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun startLocationUpdates() {
+        val hasFine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine) {
+            Log.e(TAG, "ACCESS_FINE_LOCATION not granted; cannot request GPS updates.")
+            return
+        }
+
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+            .setMinUpdateIntervalMillis(1000L)
+            .setMinUpdateDistanceMeters(3f)
+            .setWaitForAccurateLocation(false)
+            .build()
+
+        locationCallback = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                for (loc in result.locations) {
+                    onNewLocation(loc)
+                }
+            }
+        }
+
+        try {
+            fusedClient?.requestLocationUpdates(request, locationCallback!!, Looper.getMainLooper())
+        } catch (e: Exception) {
+            Log.w(TAG, "FusedLocationProvider failed (${e.message}), using LocationManager fallback")
+            startFallbackLocationManager()
+        }
+    }
+
+    private fun startFallbackLocationManager() {
+        try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            fallbackLocationManager = lm
+            fallbackListener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    onNewLocation(location)
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            }
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 3f, fallbackListener!!, Looper.getMainLooper())
+        } catch (e: Exception) {
+            Log.e(TAG, "LocationManager fallback failed: ${e.message}")
+        }
+    }
+
+    private fun onNewLocation(loc: Location) {
+        if (!isRunning) return
+        rawPointCount++
+
+        // 1. Accuracy filter: ignore inaccurate GPS readings (> 25m)
+        if (loc.hasAccuracy() && loc.accuracy > MAX_ACCURACY_METERS) {
+            return
+        }
+
+        val tsMs = if (loc.time > 0) loc.time else System.currentTimeMillis()
+        val prev = lastAcceptedLocation
+
+        if (prev == null) {
+            // Accept first accurate fix as origin
+            val speedKmh = if (loc.hasSpeed() && loc.speed >= 0) loc.speed * 3.6 else 0.0
+            currentSpeedKmh = speedKmh
+            synchronized(pointsLock) {
+                livePoints.add(doubleArrayOf(loc.latitude, loc.longitude, tsMs.toDouble(), speedKmh, loc.accuracy.toDouble()))
+            }
+            lastAcceptedLocation = loc
+            saveCheckpoint()
+            return
+        }
+
+        val distM = haversineMeters(prev.latitude, prev.longitude, loc.latitude, loc.longitude)
+        val dtSec = ((tsMs - prev.time) / 1000.0).coerceAtLeast(0.5)
+        val calcSpeedMps = distM / dtSec
+        val reportedSpeedMps = if (loc.hasSpeed() && loc.speed >= 0f) loc.speed else calcSpeedMps.toFloat()
+
+        // 2. Teleport / impossible spike filter (> 200 km/h)
+        if (calcSpeedMps > MAX_SPEED_MPS) {
+            Log.d(TAG, "Filtered GPS spike: dist=${"%.1f".format(distM)}m dt=${"%.1f".format(dtSec)}s speed=${"%.1f".format(calcSpeedMps * 3.6)}km/h")
+            return
+        }
+
+        // 3. Stationary / low-speed drift filter (< 3 km/h and small movement)
+        if (reportedSpeedMps < MIN_SPEED_MPS && distM < STATIONARY_OVERRIDE_M) {
+            currentSpeedKmh = 0.0
+            return
+        }
+
+        // 4. Minimum displacement filter (< 6m)
+        if (distM < MIN_DISTANCE_METERS) {
+            return
+        }
+
+        val speedKmh = (if (loc.hasSpeed() && loc.speed > 0.5f) loc.speed * 3.6 else calcSpeedMps * 3.6)
+            .coerceIn(0.0, 200.0)
+
+        currentDistanceMeters += distM
+        currentSpeedKmh = speedKmh
+        if (speedKmh > currentMaxSpeedKmh) {
+            currentMaxSpeedKmh = speedKmh
+        }
+
+        synchronized(pointsLock) {
+            livePoints.add(doubleArrayOf(loc.latitude, loc.longitude, tsMs.toDouble(), speedKmh, loc.accuracy.toDouble()))
+        }
+        lastAcceptedLocation = loc
+
+        checkpointCounter++
+        if (checkpointCounter % 5 == 0) {
+            saveCheckpoint()
+        }
+    }
+
+    private fun stopAndSaveTrip() {
+        mainHandler.removeCallbacks(notifTicker)
+        stopLocationUpdates()
+
+        val wasRunning = isRunning
+        isRunning = false
+        DrivePrefs.setTrackingActive(this, false)
+
+        val endTimeMs = System.currentTimeMillis()
+        val pointsCopy: List<DoubleArray> = synchronized(pointsLock) {
+            livePoints.toList()
+        }
+        synchronized(pointsLock) {
+            livePoints.clear()
+        }
+        DrivePrefs.clearActiveTripCheckpoint(this)
+
+        if (wasRunning && pointsCopy.size >= 2 && currentDistanceMeters >= 50.0) {
+            val durationSec = ((endTimeMs - currentStartTimeMs) / 1000L).coerceAtLeast(1L)
+            val distKm = currentDistanceMeters / 1000.0
+            val avgSpeedKmh = if (durationSec > 0) (distKm / (durationSec / 3600.0)) else 0.0
+
+            val tripJson = JSONObject().apply {
+                put("id", currentTripId.ifBlank { "trip-$endTimeMs" })
+                put("date", formatLocalDate(currentStartTimeMs))
+                put("startTime", formatLocalIso(currentStartTimeMs))
+                put("endTime", formatLocalIso(endTimeMs))
+                put("durationSec", durationSec)
+                put("distanceKm", Math.round(distKm * 100.0) / 100.0)
+                put("avgSpeedKmh", Math.round(avgSpeedKmh * 10.0) / 10.0)
+                put("maxSpeedKmh", Math.round(currentMaxSpeedKmh * 10.0) / 10.0)
+                put("source", currentSource)
+                put("btDeviceName", currentBtName)
+                put("originAddress", "")
+                put("destinationAddress", "")
+                put("originName", "")
+                put("destinationName", "")
+                put("rawPointCount", rawPointCount)
+                put("osrmMatched", false)
+                val ptsArr = JSONArray()
+                for (p in pointsCopy) {
+                    ptsArr.put(JSONArray().apply {
+                        put(Math.round(p[0] * 1_000_000.0) / 1_000_000.0)
+                        put(Math.round(p[1] * 1_000_000.0) / 1_000_000.0)
+                        put(p[2].toLong())
+                        put(Math.round(p[3] * 10.0) / 10.0)
+                    })
+                }
+                put("points", ptsArr)
+            }
+
+            // 1. Persist immediately to local native pending queue
+            DrivePrefs.appendPendingTrip(this, tripJson)
+
+            // 2. Notify WebView if open
+            sendBroadcast(Intent(BROADCAST_TRIP_FINISHED).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_TRIP_JSON, tripJson.toString())
+            })
+
+            // 3. Upload directly to Firestore REST API in background even if app is closed
+            val appCtx = applicationContext
+            serviceScope.launch {
+                val uploaded = FirestoreRestUploader.uploadTrip(appCtx, tripJson)
+                Log.i(TAG, "Background trip saved locally & Firestore uploaded=$uploaded id=${tripJson.optString("id")}")
+                releaseWakeLock()
+                stopForegroundCompat()
+                stopSelf()
+            }
+            return
+        } else {
+            Log.i(TAG, "Trip discarded (too short: points=${pointsCopy.size}, dist=${"%.1f".format(currentDistanceMeters)}m)")
+            sendLiveUpdateBroadcast()
+            releaseWakeLock()
+            stopForegroundCompat()
+            stopSelf()
+        }
+    }
+
+    private fun stopLocationUpdates() {
+        try {
+            locationCallback?.let { fusedClient?.removeLocationUpdates(it) }
+        } catch (_: Exception) {
+        }
+        locationCallback = null
+        try {
+            fallbackListener?.let { fallbackLocationManager?.removeUpdates(it) }
+        } catch (_: Exception) {
+        }
+        fallbackListener = null
+    }
+
+    private fun saveCheckpoint() {
+        val cp = JSONObject().apply {
+            put("id", currentTripId)
+            put("startTimeMs", currentStartTimeMs)
+            put("distanceM", currentDistanceMeters)
+            put("maxSpeedKmh", currentMaxSpeedKmh)
+            put("source", currentSource)
+            put("btDeviceName", currentBtName)
+            put("rawPointCount", rawPointCount)
+            val arr = JSONArray()
+            synchronized(pointsLock) {
+                for (p in livePoints) {
+                    arr.put(JSONArray().apply {
+                        put(p[0])
+                        put(p[1])
+                        put(p[2])
+                        put(p[3])
+                        put(p[4])
+                    })
+                }
+            }
+            put("points", arr)
+        }
+        DrivePrefs.saveActiveTripCheckpoint(this, cp)
+    }
+
+    private fun sendLiveUpdateBroadcast() {
+        sendBroadcast(Intent(BROADCAST_LIVE_UPDATE).apply {
+            setPackage(packageName)
+        })
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "주행 기록 중 (GPS)",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "차량 블루투스 연결 시 백그라운드 주행 경로를 기록합니다."
+                setShowBadge(false)
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, DriveTrackingService::class.java).apply {
+            action = ACTION_STOP_AND_SAVE
+        }
+        val stopPending = PendingIntent.getService(
+            this, 1, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val elapsedSec = if (currentStartTimeMs > 0) ((System.currentTimeMillis() - currentStartTimeMs) / 1000L).coerceAtLeast(0L) else 0L
+        val mins = elapsedSec / 60
+        val secs = elapsedSec % 60
+        val distKm = currentDistanceMeters / 1000.0
+        val modeLabel = if (currentSource == "bluetooth") "자동 기록" else "수동 기록"
+        val contentText = String.format(
+            Locale.KOREA,
+            "%s · %.2f km · %02d:%02d · %.0f km/h",
+            modeLabel, distKm, mins, secs, currentSpeedKmh
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("드라이브로그 · 주행 기록 중")
+            .setContentText(contentText)
+            .setSmallIcon(R.drawable.ic_stat_drive)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openPending)
+            .addAction(0, "주행 종료", stopPending)
+            .build()
+    }
+
+    private fun updateNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildNotification())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DriveLog::GpsWakeLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                // Up to 12 hours max safety timeout
+                wakeLock?.acquire(12 * 60 * 60 * 1000L)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(notifTicker)
+        stopLocationUpdates()
+        releaseWakeLock()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLon / 2) * sin(dLon / 2)
+        return 2 * r * atan2(sqrt(a), sqrt(1 - a))
+    }
+
+    private fun formatLocalDate(ms: Long): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return sdf.format(Date(ms))
+    }
+
+    private fun formatLocalIso(ms: Long): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+        return sdf.format(Date(ms))
+    }
+}

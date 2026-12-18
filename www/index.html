@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <title>드라이브로그 — 개인용 자동차 주행기록</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="styles.css?v=1.0.0" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand-logo" aria-hidden="true">
+          <img src="icon.svg" alt="" width="34" height="34" style="display:block;" />
+        </div>
+        <div>
+          <h1 class="brand-title">드라이브로그</h1>
+          <p id="syncStatusText" class="sync-subtitle">동기화 준비됨</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btnFirebaseAccount" class="round-btn" title="Firebase 클라우드 자동동기화" aria-label="Firebase 동기화">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+          </svg>
+          <span id="fbStatusDot" class="fb-dot"></span>
+        </button>
+        <button id="btnThemeToggle" class="round-btn" title="테마 전환 (시스템/라이트/다크)" aria-label="테마 전환">
+          <svg id="themeIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+        <button id="btnSettings" class="round-btn" title="설정 · 차량 블루투스 · 권한 · 백업" aria-label="설정">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Active Live Drive Banner -->
+    <div id="liveBanner" class="live-banner hidden">
+      <div class="live-banner-left">
+        <span class="live-pulse"></span>
+        <div>
+          <div id="liveBannerTitle" class="live-banner-title">주행 기록 중</div>
+          <div id="liveBannerStats" class="live-banner-stats">0.00 km · 00:00 · 0 km/h</div>
+        </div>
+      </div>
+      <button id="btnStopLiveBanner" class="live-stop-btn">주행 종료</button>
+    </div>
+
+    <!-- Main Scroll Area -->
+    <main class="app-main" id="appMain">
+      <!-- ==================== TAB 1: TODAY ==================== -->
+      <section id="tab-today" class="tab-view active">
+        <div class="section-heading">
+          <div>
+            <h2 id="todayTitle" class="heading-title">오늘</h2>
+            <p id="todayDateLabel" class="heading-sub">2026년 12월 18일 (금)</p>
+          </div>
+          <div class="nav-pill-group">
+            <button id="btnTodayBackToNow" class="chip-btn hidden">오늘로</button>
+            <button id="btnTodayPrev" class="icon-nav-btn" aria-label="이전 날">‹</button>
+            <button id="btnTodayNext" class="icon-nav-btn" aria-label="다음 날">›</button>
+          </div>
+        </div>
+
+        <!-- Bluetooth Status & Manual Drive Control -->
+        <div class="today-toolbar">
+          <button id="btnBtStatusPill" class="bt-status-pill" title="차량 블루투스 설정">
+            <span>🔵</span>
+            <span id="btStatusLabel">차량 블루투스 미지정</span>
+          </button>
+          <button id="btnManualDrive" class="btn-primary btn-sm">▶ 수동 주행 시작</button>
+        </div>
+
+        <!-- Today's Trip List -->
+        <div id="todayTripList" class="trip-list"></div>
+
+        <!-- Today Bottom KakaoMap -->
+        <div class="map-card">
+          <div class="map-card-header">
+            <span class="map-card-title">🗺️ 주행 경로 지도 <span id="todayMapBadge" class="trip-source-badge"></span></span>
+            <div class="map-controls">
+              <button id="btnTodayOsrm" class="btn-soft btn-sm hidden" title="OSRM 도로 스냅 보정">🛣️ 도로 스냅</button>
+              <button id="btnTodayFit" class="btn-soft btn-sm">전체 보기</button>
+            </div>
+          </div>
+          <div id="todayMapCanvas" class="map-canvas"></div>
+          <div class="map-footer-note">
+            <span id="todayMapInfo">주행 기록을 선택하면 출발지·도착지와 경로가 표시됩니다.</span>
+            <span id="todayMapProviderTag">KakaoMap</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: CALENDAR ==================== -->
+      <section id="tab-calendar" class="tab-view">
+        <div class="section-heading">
+          <div>
+            <h2 class="heading-title">캘린더</h2>
+            <p class="heading-sub">일자별 주행 기록과 개별 경로 확인</p>
+          </div>
+          <div class="segmented" role="tablist">
+            <button id="btnCalModeCalendar" class="seg-btn active" role="tab">캘린더 뷰</button>
+            <button id="btnCalModeList" class="seg-btn" role="tab">목록 뷰</button>
+          </div>
+        </div>
+
+        <!-- Calendar View (HaruSayu minimal style) -->
+        <div id="calMonthSection">
+          <div class="card">
+            <div class="cal-header-bar">
+              <button id="btnCalPrevMonth" class="icon-nav-btn" aria-label="이전 달">‹</button>
+              <div id="calMonthLabel" class="cal-month-title">2026년 12월</div>
+              <button id="btnCalNextMonth" class="icon-nav-btn" aria-label="다음 달">›</button>
+            </div>
+            <div class="cal-weekdays">
+              <span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span>
+            </div>
+            <div id="calGrid" class="cal-grid"></div>
+          </div>
+
+          <div class="section-heading" style="margin-top:4px;margin-bottom:8px;">
+            <span id="calSelectedDateTitle" style="font-size:14px;font-weight:800;">선택한 날짜 기록</span>
+            <span id="calSelectedDateSummary" style="font-size:12px;color:var(--muted);"></span>
+          </div>
+          <div id="calDayTripList" class="trip-list"></div>
+        </div>
+
+        <!-- Agenda List View -->
+        <div id="calAgendaSection" class="hidden">
+          <div id="calAgendaList"></div>
+        </div>
+
+        <!-- Single Selected Trip Map -->
+        <div class="map-card">
+          <div class="map-card-header">
+            <span class="map-card-title">📍 선택 주행 단일 경로</span>
+            <div class="map-controls">
+              <button id="btnCalFit" class="btn-soft btn-sm">전체 보기</button>
+            </div>
+          </div>
+          <div id="calMapCanvas" class="map-canvas"></div>
+          <div class="map-footer-note">
+            <span id="calMapInfo">캘린더 또는 목록에서 주행기록 1건을 선택해 주세요.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: STATISTICS ==================== -->
+      <section id="tab-stats" class="tab-view">
+        <div class="stat-period-bar">
+          <h2 class="heading-title">통계</h2>
+          <div class="segmented" role="tablist">
+            <button class="seg-btn stat-period-btn active" data-period="daily">일별</button>
+            <button class="seg-btn stat-period-btn" data-period="weekly">주간별</button>
+            <button class="seg-btn stat-period-btn" data-period="monthly">월별</button>
+          </div>
+        </div>
+
+        <!-- Period Navigation -->
+        <div class="card stat-range-nav">
+          <button id="btnStatPrev" class="icon-nav-btn" aria-label="이전 기간">‹</button>
+          <div style="text-align:center;">
+            <div id="statRangeLabel" class="stat-range-label">2026년 12월 18일</div>
+            <div id="statRangeSub" style="font-size:11.5px;color:var(--muted);">오늘</div>
+          </div>
+          <button id="btnStatNext" class="icon-nav-btn" aria-label="다음 기간">›</button>
+        </div>
+
+        <!-- Summary Cards -->
+        <div class="stat-summary-grid">
+          <div class="stat-card wide">
+            <div>
+              <div class="stat-label">총 주행거리</div>
+              <div class="stat-value"><span id="statTotalKm">0.0</span><span class="stat-sub-unit">km</span></div>
+            </div>
+            <div style="text-align:right;">
+              <div class="stat-label">총 주행횟수</div>
+              <div class="stat-value" style="color:var(--blue);"><span id="statTripCount">0</span><span class="stat-sub-unit">회</span></div>
+            </div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">총 운행시간</div>
+            <div class="stat-value" id="statTotalTime">0분</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">평균 / 최고속도</div>
+            <div class="stat-value" style="font-size:17px;">
+              <span id="statAvgSpeed">0</span><span class="stat-sub-unit">km/h</span>
+              <span style="color:var(--muted);font-weight:400;"> / </span>
+              <span id="statMaxSpeed" style="color:var(--red);">0</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- ★ Core Feature: Cumulative Overlapping Routes Map -->
+        <div class="map-card">
+          <div class="map-card-header">
+            <span class="map-card-title">🔥 누적 주행 경로 중첩 지도</span>
+            <div class="map-controls">
+              <button id="btnStatFit" class="btn-soft btn-sm">범위 맞춤</button>
+            </div>
+          </div>
+          <div id="statMapCanvas" class="map-canvas tall"></div>
+          <div class="map-footer-note">
+            <span id="statMapInfo">선택 기간의 모든 경로가 반투명 중첩으로 표시됩니다.</span>
+            <span class="heatmap-legend">
+              <span>적음</span>
+              <span class="heatmap-bar"></span>
+              <span>자주 다닌 길</span>
+            </span>
+          </div>
+        </div>
+
+        <!-- Period Distance Breakdown Chart -->
+        <div class="card">
+          <div class="settings-title" style="margin-bottom:4px;">
+            <span id="statChartTitle">기간별 주행거리 추이</span>
+            <span id="statChartUnit" style="font-size:11.5px;color:var(--muted);font-weight:600;">km</span>
+          </div>
+          <div id="statBarChart" class="bar-chart"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom 3-Tab Navigation -->
+    <nav class="bottom-nav" aria-label="주요 탭">
+      <button class="nav-item active" data-tab="today">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/>
+          <circle cx="7" cy="17" r="2"/>
+          <path d="M9 17h6"/>
+          <circle cx="17" cy="17" r="2"/>
+        </svg>
+        <span>오늘</span>
+      </button>
+      <button class="nav-item" data-tab="calendar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="18" height="18" x="3" y="4" rx="2" ry="2"/>
+          <line x1="16" x2="16" y1="2" y2="6"/>
+          <line x1="8" x2="8" y1="2" y2="6"/>
+          <line x1="3" x2="21" y1="10" y2="10"/>
+        </svg>
+        <span>캘린더</span>
+      </button>
+      <button class="nav-item" data-tab="stats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 3v18h18"/>
+          <path d="m19 9-5 5-4-4-3 3"/>
+        </svg>
+        <span>통계</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>⚙️ 설정</h3>
+        <button class="modal-close-btn" data-close="settingsModal">✕</button>
+      </div>
+
+      <!-- 1. Car Bluetooth Auto Tracking -->
+      <div class="settings-section">
+        <div class="settings-title">
+          <span>🔵 차량 블루투스 자동 주행 기록</span>
+          <label class="switch">
+            <input type="checkbox" id="chkAutoBtTracking" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="hint-text">
+          지정한 차량 블루투스가 연결(ACL_CONNECTED)되면 앱이 꺼져 있어도 네이티브 Foreground Service가 자동으로 주행 기록을 시작하고, 시동을 꺼서 연결이 해제되면 자동 종료·Firebase 저장됩니다.
+        </p>
+        <div class="setting-row">
+          <span style="font-size:13px;">현재 지정 차량: <strong id="settingsSelectedBt">미지정</strong></span>
+          <button id="btnLoadPairedBt" class="btn-soft btn-sm">페어링 목록 불러오기</button>
+        </div>
+        <div id="btDeviceList" class="bt-device-list hidden"></div>
+      </div>
+
+      <!-- 2. Android 15 (Galaxy S25) Permissions & Battery Optimization -->
+      <div class="settings-section">
+        <div class="settings-title">
+          <span>🛡️ 갤럭시 S25 (Android 15+) 권한 및 배터리 설정</span>
+          <button id="btnRefreshPerms" class="btn-soft btn-sm">상태 확인</button>
+        </div>
+        <p class="hint-text">
+          화면 꺼짐·앱 완전 종료 상태에서도 백그라운드 GPS가 끊기지 않으려면 아래 권한과 <strong>배터리 사용량 제한 없음</strong>이 모두 허용되어야 합니다.
+        </p>
+        <div id="permChecklist">
+          <div class="perm-item"><span>위치 권한 (정확한 위치)</span><span id="permFine" class="perm-badge need">확인 필요</span></div>
+          <div class="perm-item"><span>항상 허용 (백그라운드 위치)</span><span id="permBg" class="perm-badge need">확인 필요</span></div>
+          <div class="perm-item"><span>근처 기기 (블루투스 연결 감지)</span><span id="permBt" class="perm-badge need">확인 필요</span></div>
+          <div class="perm-item"><span>알림 (상단바 주행 표시)</span><span id="permNotif" class="perm-badge need">확인 필요</span></div>
+          <div class="perm-item"><span>배터리 최적화 제외 (제한 없음)</span><span id="permBattery" class="perm-badge need">확인 필요</span></div>
+        </div>
+        <div class="btn-row">
+          <button id="btnReqBasePerms" class="btn-primary btn-sm">1. 기본 권한 요청</button>
+          <button id="btnReqBgPerm" class="btn-soft btn-sm">2. 위치 '항상 허용'</button>
+          <button id="btnReqBattery" class="btn-soft btn-sm">3. 배터리 제한 해제</button>
+        </div>
+      </div>
+
+      <!-- 3. GPS Smoothing & OSRM Road Snapping -->
+      <div class="settings-section">
+        <div class="settings-title">
+          <span>🛣️ 경로 보정 (OSRM 도로 스냅)</span>
+          <label class="switch">
+            <input type="checkbox" id="chkOsrmEnabled" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="hint-text">
+          수집 단계 노이즈 필터링(정확도 25m / 저속 3km/h 미만 제거)과 Kalman·Douglas-Peucker 보정에 더해, 무료 오픈소스 OSRM Match API로 실제 도로 모양에 맞게 경로를 보정합니다. (오프라인·실패 시 자체 보정 경로로 자동 폴백)
+        </p>
+      </div>
+
+      <!-- 4. Theme -->
+      <div class="settings-section">
+        <div class="settings-title"><span>🎨 화면 테마</span></div>
+        <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(3,1fr);">
+          <button class="seg-btn theme-opt-btn" data-theme-opt="system">시스템 자동</button>
+          <button class="seg-btn theme-opt-btn" data-theme-opt="light">라이트</button>
+          <button class="seg-btn theme-opt-btn" data-theme-opt="dark">다크</button>
+        </div>
+      </div>
+
+      <!-- 5. Data Management & Auxiliary Tools -->
+      <div class="settings-section">
+        <div class="settings-title"><span>💾 데이터 관리 및 보조 기능</span></div>
+        <div class="btn-row">
+          <button id="btnExportJson" class="btn-soft btn-sm">📤 JSON 백업 내보내기</button>
+          <button id="btnImportJson" class="btn-soft btn-sm">📥 JSON 복원 불러오기</button>
+          <button id="btnImportGpx" class="btn-soft btn-sm">🗺️ GPX 파일 불러오기</button>
+          <button id="btnLoadDemo" class="btn-soft btn-sm">✨ 테스트 샘플 데이터</button>
+        </div>
+        <input type="file" id="jsonFileInput" accept=".json,application/json" class="hidden" />
+        <input type="file" id="gpxFileInput" accept=".gpx,application/gpx+xml,text/xml" class="hidden" />
+      </div>
+
+      <!-- 6. KakaoMap Domain Info -->
+      <div class="settings-section">
+        <div class="settings-title"><span>🗺️ 카카오맵 WebView 플랫폼 등록 주소</span></div>
+        <p class="hint-text">
+          카카오 개발자 콘솔 → 내 애플리케이션 → 앱 설정 → 플랫폼 → Web 사이트 도메인에 아래 주소를 등록하면 앱 내 카카오맵과 주소 변환이 정상 작동합니다.
+        </p>
+        <div class="code-box">https://drivelog.app</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== FIREBASE ACCOUNT MODAL ==================== -->
+  <div id="fbAccountModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🔥 Firebase 실시간 동기화</h3>
+        <button class="modal-close-btn" data-close="fbAccountModal">✕</button>
+      </div>
+
+      <form id="fbAuthForm" class="modal-form">
+        <p class="hint-text" style="margin-bottom:12px;">
+          기존 앱(하루todo · life stamp · 산책로그 · 하루사유)과 동일한 Firebase 계정으로 로그인하면 주행기록이 전용 컬렉션(<code>drivelog_trips</code>)에 실시간 동기화됩니다.
+        </p>
+        <label>
+          이메일
+          <input type="email" id="fbEmailInput" autocomplete="email" placeholder="example@email.com" required />
+        </label>
+        <label>
+          비밀번호 (6자 이상)
+          <input type="password" id="fbPasswordInput" autocomplete="current-password" minlength="6" placeholder="비밀번호 입력" required />
+        </label>
+        <div id="fbAuthError" class="fb-auth-error" role="status"></div>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button type="button" id="btnFbSignup" class="btn-soft">계정 만들기</button>
+          <button type="submit" id="btnFbLogin" class="btn-primary">로그인</button>
+        </div>
+      </form>
+
+      <div id="fbLoggedInView" class="hidden">
+        <div class="fb-user-card">
+          <div style="font-size:11.5px;font-weight:800;color:var(--blue);margin-bottom:3px;">연결됨 · harutodo-bf5c7</div>
+          <div id="fbUserEmailText" style="font-size:15px;font-weight:800;"></div>
+          <div id="fbSyncDetailText" style="font-size:12px;color:var(--muted);margin-top:3px;">실시간 자동동기화 활성</div>
+        </div>
+        <div class="btn-row" style="margin-top:12px;">
+          <button type="button" id="btnFbSyncNow" class="btn-primary btn-sm">지금 동기화</button>
+          <button type="button" id="btnFbLogout" class="btn-danger btn-sm">로그아웃</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== PLACE ALIAS EDIT MODAL ==================== -->
+  <div id="placeEditModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="placeEditTitle">장소명 수정</h3>
+        <button class="modal-close-btn" data-close="placeEditModal">✕</button>
+      </div>
+      <form id="placeEditForm" class="modal-form">
+        <p id="placeEditOrigAddr" class="hint-text" style="margin-bottom:10px;"></p>
+        <label>
+          장소 별칭 / 업체 상호명
+          <input type="text" id="placeNameInput" placeholder="예: 집, 회사, 단골 카페, 이마트" maxlength="40" />
+        </label>
+        <div class="quick-alias-chips">
+          <button type="button" class="alias-chip" data-alias="집">🏠 집</button>
+          <button type="button" class="alias-chip" data-alias="회사">🏢 회사</button>
+          <button type="button" class="alias-chip" data-alias="단골 카페">☕ 단골 카페</button>
+          <button type="button" class="alias-chip" data-alias="마트">🛒 마트</button>
+          <button type="button" class="alias-chip" data-alias="부모님 댁">👨‍👩‍👧 부모님 댁</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-weight:600;margin-bottom:14px;">
+          <input type="checkbox" id="chkRememberPlaceAlias" checked />
+          <span>이 위치(반경 150m)를 앞으로도 같은 장소명으로 자동 기억</span>
+        </label>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button type="button" id="btnClearPlaceAlias" class="btn-soft btn-sm">원래 주소로</button>
+          <button type="submit" class="btn-primary btn-sm">저장</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- KakaoMap SDK (with services library for coord2Address reverse geocoding) -->
+  <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=4a6dc55940b1c74c884a858edc905a68&autoload=false&libraries=services"></script>
+  <!-- Leaflet Fallback -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <!-- Firebase Compat SDK (same version & project as HaruTodo / WalkLog) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="gpsFilter.js?v=1.0.0"></script>
+  <script src="app.js?v=1.0.0"></script>
+</body>
+</html>
