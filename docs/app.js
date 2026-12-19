@@ -573,10 +573,27 @@
         resolve(val);
       };
 
-      const fallbackNominatim = async () => {
+      const fallbackFreeApis = async () => {
+        // Fallback 2: BigDataCloud client reverse geocode (fast, CORS-open, Korean supported, no strict rate limit)
         try {
           const ctrl = new AbortController();
-          const t = setTimeout(() => ctrl.abort(), 5000);
+          const t = setTimeout(() => ctrl.abort(), 4500);
+          const res = await fetch(
+            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=ko`,
+            { signal: ctrl.signal }
+          );
+          clearTimeout(t);
+          if (res.ok) {
+            const d = await res.json();
+            const parts = [d.principalSubdivision, d.city, d.locality].filter((v, i, arr) => v && arr.indexOf(v) === i);
+            if (parts.length) return done(shortAddr(parts.join(' ')));
+          }
+        } catch {}
+
+        // Fallback 3: Nominatim OSM Korean reverse geocode
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 4500);
           const res = await fetch(
             `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=ko`,
             { signal: ctrl.signal }
@@ -590,42 +607,63 @@
             if (parts.length) return done(shortAddr(parts.join(' ')));
           }
         } catch {}
+
         done(`${lat.toFixed(4)}, ${lng.toFixed(4)}`);
       };
 
       if (!kakaoGeocoder || !window.kakao?.maps?.services) {
-        fallbackNominatim();
+        fallbackFreeApis();
         return;
       }
 
-      const safetyTimer = setTimeout(() => fallbackNominatim(), 5000);
+      const safetyTimer = setTimeout(() => fallbackFreeApis(), 4500);
 
-      kakaoGeocoder.coord2Address(lng, lat, (result, status) => {
-        if (status === window.kakao.maps.services.Status.OK && result?.[0]) {
-          clearTimeout(safetyTimer);
-          const r = result[0];
-          const road = r.road_address?.address_name;
-          const bld = r.road_address?.building_name;
-          const jibun = r.address?.address_name;
-          const formatted = bld ? `${shortAddr(road || jibun)} (${bld})` : (road || jibun);
-          return done(formatted || `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
-        }
-        // Fallback 1: Kakao coord2RegionCode (works on highways, bridges, rural roads)
-        if (typeof kakaoGeocoder.coord2RegionCode === 'function') {
-          kakaoGeocoder.coord2RegionCode(lng, lat, (regRes, regStatus) => {
+      try {
+        kakaoGeocoder.coord2Address(lng, lat, (result, status) => {
+          if (status === window.kakao.maps.services.Status.OK && result?.[0]) {
             clearTimeout(safetyTimer);
-            if (regStatus === window.kakao.maps.services.Status.OK && regRes?.[0]) {
-              const region = regRes.find((x) => x.region_type === 'H') || regRes[0];
-              if (region?.address_name) return done(shortAddr(region.address_name));
-            }
-            fallbackNominatim();
-          });
-        } else {
-          clearTimeout(safetyTimer);
-          fallbackNominatim();
-        }
-      });
+            const r = result[0];
+            const road = r.road_address?.address_name;
+            const bld = r.road_address?.building_name;
+            const jibun = r.address?.address_name;
+            const formatted = bld ? `${shortAddr(road || jibun)} (${bld})` : (road || jibun);
+            return done(formatted || `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+          }
+          // Fallback 1: Kakao coord2RegionCode (works on highways, bridges, rural roads)
+          if (typeof kakaoGeocoder.coord2RegionCode === 'function') {
+            kakaoGeocoder.coord2RegionCode(lng, lat, (regRes, regStatus) => {
+              clearTimeout(safetyTimer);
+              if (regStatus === window.kakao.maps.services.Status.OK && regRes?.[0]) {
+                const region = regRes.find((x) => x.region_type === 'H') || regRes[0];
+                if (region?.address_name) return done(shortAddr(region.address_name));
+              }
+              fallbackFreeApis();
+            });
+          } else {
+            clearTimeout(safetyTimer);
+            fallbackFreeApis();
+          }
+        });
+      } catch {
+        clearTimeout(safetyTimer);
+        fallbackFreeApis();
+      }
     });
+  }
+
+  function mergeTripObjects(existing, incoming) {
+    if (!existing) return incoming;
+    if (!incoming) return existing;
+    const merged = Object.assign({}, existing, incoming);
+    // Never let empty strings from background native/remote payloads wipe already-resolved fields
+    ['originAddress', 'destinationAddress', 'originName', 'destinationName', 'memo', 'btDeviceName'].forEach((k) => {
+      if (!merged[k] && existing[k]) merged[k] = existing[k];
+    });
+    if (existing.osrmMatched && !incoming.osrmMatched && Array.isArray(existing.points) && existing.points.length >= 2) {
+      merged.points = existing.points;
+      merged.osrmMatched = true;
+    }
+    return merged;
   }
 
   let enrichingInProgress = false;
@@ -653,28 +691,43 @@
     enrichingInProgress = true;
     enrichQueued = false;
     try {
+      // Phase 1: Resolve ALL missing addresses first (never wait on OSRM!)
       for (const tripId of targetIds) {
         const liveTrip = store.trips.find((t) => t.id === tripId);
         if (!liveTrip) continue;
-        if (isCoordOnly(liveTrip.originAddress)) liveTrip.originAddress = '';
-        if (isCoordOnly(liveTrip.destinationAddress)) liveTrip.destinationAddress = '';
-        await enrichTripMetadata(liveTrip, settings.osrmEnabled);
+        await enrichTripAddressesOnly(liveTrip);
+      }
+      // Phase 2: Background OSRM road-snapping afterwards
+      if (settings.osrmEnabled) {
+        for (const tripId of targetIds) {
+          const liveTrip = store.trips.find((t) => t.id === tripId);
+          if (!liveTrip || liveTrip.osrmMatched) continue;
+          const res = await window.DriveGpsFilter.snapRouteToOSRM(liveTrip.points);
+          if (res.points.length >= 2) {
+            const target = store.trips.find((t) => t.id === tripId);
+            if (target) {
+              target.points = res.points;
+              target.osrmMatched = res.matched;
+              saveStore();
+            }
+          }
+        }
       }
     } finally {
       enrichingInProgress = false;
       if (enrichQueued) {
         enrichQueued = false;
-        setTimeout(enrichMissingTripAddresses, 100);
+        setTimeout(enrichMissingTripAddresses, 150);
       }
     }
   }
 
-  async function enrichTripMetadata(trip, runOsrm = settings.osrmEnabled) {
+  async function enrichTripAddressesOnly(trip) {
     if (!trip || !trip.id || !Array.isArray(trip.points) || trip.points.length < 2) return trip;
     const tripId = trip.id;
+    const isCoordOnly = (s) => /^\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\s*$/.test(String(s || ''));
     const getLive = () => store.trips.find((t) => t.id === tripId) || trip;
 
-    // 1. FIRST: Resolve Origin & Destination addresses + saved aliases immediately (fast, <300ms)
     await initKakaoSdk();
     const tNow = getLive();
     const startPt = window.DriveGpsFilter.normalizeCoords([tNow.points[0]])[0];
@@ -682,10 +735,10 @@
 
     let addrChanged = false;
     if (startPt) {
-      if (!tNow.originAddress) {
+      if (!tNow.originAddress || isCoordOnly(tNow.originAddress)) {
         const resolved = await reverseGeocodeKakao(startPt[0], startPt[1]);
         const target = getLive();
-        if (resolved && !target.originAddress) {
+        if (resolved && (!target.originAddress || (isCoordOnly(target.originAddress) && !isCoordOnly(resolved)))) {
           target.originAddress = resolved;
           addrChanged = true;
         }
@@ -702,10 +755,10 @@
 
     if (endPt) {
       const targetBeforeD = getLive();
-      if (!targetBeforeD.destinationAddress) {
+      if (!targetBeforeD.destinationAddress || isCoordOnly(targetBeforeD.destinationAddress)) {
         const resolved = await reverseGeocodeKakao(endPt[0], endPt[1]);
         const target = getLive();
-        if (resolved && !target.destinationAddress) {
+        if (resolved && (!target.destinationAddress || (isCoordOnly(target.destinationAddress) && !isCoordOnly(resolved)))) {
           target.destinationAddress = resolved;
           addrChanged = true;
         }
@@ -724,13 +777,19 @@
       saveStore();
       renderAll();
     }
+    return getLive();
+  }
 
-    // 2. SECOND: Optional OSRM Map Matching (never blocks address display!)
-    const tOsrm = getLive();
+  async function enrichTripMetadata(trip, runOsrm = settings.osrmEnabled) {
+    const updated = await enrichTripAddressesOnly(trip);
+    if (!updated || !updated.id || !Array.isArray(updated.points) || updated.points.length < 2) return updated;
+    const tripId = updated.id;
+    const tOsrm = store.trips.find((t) => t.id === tripId) || updated;
+
     if (runOsrm && !tOsrm.osrmMatched) {
       const res = await window.DriveGpsFilter.snapRouteToOSRM(tOsrm.points);
       if (res.points.length >= 2) {
-        const target = getLive();
+        const target = store.trips.find((t) => t.id === tripId) || tOsrm;
         target.points = res.points;
         target.osrmMatched = res.matched;
         saveStore();
@@ -740,7 +799,7 @@
       saveStore();
     }
 
-    return getLive();
+    return store.trips.find((t) => t.id === tripId) || updated;
   }
 
   // ==================== Trip Card Rendering ====================
@@ -1720,10 +1779,10 @@
   async function ingestTrip(trip) {
     if (!trip || !trip.id) return;
     const idx = store.trips.findIndex((t) => t.id === trip.id);
-    if (idx >= 0) store.trips[idx] = Object.assign(store.trips[idx], trip);
+    if (idx >= 0) store.trips[idx] = mergeTripObjects(store.trips[idx], trip);
     else store.trips.unshift(trip);
     saveStore();
-    await enrichTripMetadata(trip, settings.osrmEnabled);
+    await enrichTripMetadata(store.trips.find((t) => t.id === trip.id) || trip, settings.osrmEnabled);
     todayDateKey = trip.date;
     selectedTodayTripId = trip.id;
     renderAll();
@@ -2236,7 +2295,8 @@
             try {
               const remoteTrip = JSON.parse(data.payload);
               if (remoteTrip?.id && !fbPendingDeleted.has(remoteTrip.id)) {
-                localMap.set(remoteTrip.id, remoteTrip);
+                const existing = localMap.get(remoteTrip.id);
+                localMap.set(remoteTrip.id, mergeTripObjects(existing, remoteTrip));
                 fbSyncedTrips.set(remoteTrip.id, data.payload);
                 changed = true;
               }
