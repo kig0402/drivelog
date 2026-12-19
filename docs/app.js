@@ -205,13 +205,15 @@
   let kakaoReady = false;
   let kakaoFailed = false;
   let kakaoGeocoder = null;
+  let kakaoInitPromise = null;
   const mapInstances = {}; // { today, calendar, stats }
 
   function initKakaoSdk() {
-    return new Promise((resolve) => {
-      if (kakaoReady) return resolve(true);
-      if (kakaoFailed) return resolve(false);
+    if (kakaoReady) return Promise.resolve(true);
+    if (kakaoFailed) return Promise.resolve(false);
+    if (kakaoInitPromise) return kakaoInitPromise;
 
+    kakaoInitPromise = new Promise((resolve) => {
       if (window.kakao && window.kakao.maps) {
         try {
           window.kakao.maps.load(() => {
@@ -221,7 +223,6 @@
             }
             resolve(true);
           });
-          // Safety timeout in case domain is not yet registered in Kakao Console
           setTimeout(() => {
             if (!kakaoReady) {
               kakaoFailed = true;
@@ -237,6 +238,7 @@
       kakaoFailed = true;
       resolve(false);
     });
+    return kakaoInitPromise;
   }
 
   async function ensureMap(slot, containerId) {
@@ -627,98 +629,118 @@
   }
 
   let enrichingInProgress = false;
+  let enrichQueued = false;
 
   async function enrichMissingTripAddresses() {
-    if (enrichingInProgress || !navigator.onLine) return;
+    if (!navigator.onLine) return;
+    if (enrichingInProgress) {
+      enrichQueued = true;
+      return;
+    }
+
     const isCoordOnly = (s) => /^\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\s*$/.test(String(s || ''));
-    const targets = store.trips.filter(
-      (t) =>
-        Array.isArray(t.points) &&
-        t.points.length >= 2 &&
-        (!t.originAddress || !t.destinationAddress || isCoordOnly(t.originAddress) || isCoordOnly(t.destinationAddress))
-    );
-    if (!targets.length) return;
+    const targetIds = store.trips
+      .filter(
+        (t) =>
+          Array.isArray(t.points) &&
+          t.points.length >= 2 &&
+          (!t.originAddress || !t.destinationAddress || isCoordOnly(t.originAddress) || isCoordOnly(t.destinationAddress))
+      )
+      .map((t) => t.id);
+
+    if (!targetIds.length) return;
 
     enrichingInProgress = true;
+    enrichQueued = false;
     try {
-      let anyUpdated = false;
-      for (const trip of targets) {
-        const prevO = trip.originAddress;
-        const prevD = trip.destinationAddress;
-        const prevON = trip.originName;
-        const prevDN = trip.destinationName;
-        if (isCoordOnly(trip.originAddress)) trip.originAddress = '';
-        if (isCoordOnly(trip.destinationAddress)) trip.destinationAddress = '';
-        await enrichTripMetadata(trip, settings.osrmEnabled);
-        if (
-          trip.originAddress !== prevO ||
-          trip.destinationAddress !== prevD ||
-          trip.originName !== prevON ||
-          trip.destinationName !== prevDN
-        ) {
-          anyUpdated = true;
-        }
-      }
-      if (anyUpdated) {
-        saveStore();
-        renderAll();
+      for (const tripId of targetIds) {
+        const liveTrip = store.trips.find((t) => t.id === tripId);
+        if (!liveTrip) continue;
+        if (isCoordOnly(liveTrip.originAddress)) liveTrip.originAddress = '';
+        if (isCoordOnly(liveTrip.destinationAddress)) liveTrip.destinationAddress = '';
+        await enrichTripMetadata(liveTrip, settings.osrmEnabled);
       }
     } finally {
       enrichingInProgress = false;
+      if (enrichQueued) {
+        enrichQueued = false;
+        setTimeout(enrichMissingTripAddresses, 100);
+      }
     }
   }
 
   async function enrichTripMetadata(trip, runOsrm = settings.osrmEnabled) {
-    if (!trip || !Array.isArray(trip.points) || trip.points.length < 2) return trip;
-    let changed = false;
+    if (!trip || !trip.id || !Array.isArray(trip.points) || trip.points.length < 2) return trip;
+    const tripId = trip.id;
+    const getLive = () => store.trips.find((t) => t.id === tripId) || trip;
 
-    // 1. Optional OSRM Map Matching (with automatic fallback to Kalman + RDP)
-    if (runOsrm && !trip.osrmMatched) {
-      const res = await window.DriveGpsFilter.snapRouteToOSRM(trip.points);
-      if (res.points.length >= 2) {
-        trip.points = res.points;
-        trip.osrmMatched = res.matched;
-        changed = true;
-      }
-    } else if (!trip.osrmMatched) {
-      trip.points = window.DriveGpsFilter.smoothDriveRoute(trip.points);
-    }
-
-    // 2. Origin & Destination reverse geocoding + saved alias auto-apply
+    // 1. FIRST: Resolve Origin & Destination addresses + saved aliases immediately (fast, <300ms)
     await initKakaoSdk();
-    const startPt = window.DriveGpsFilter.normalizeCoords([trip.points[0]])[0];
-    const endPt = window.DriveGpsFilter.normalizeCoords([trip.points[trip.points.length - 1]])[0];
+    const tNow = getLive();
+    const startPt = window.DriveGpsFilter.normalizeCoords([tNow.points[0]])[0];
+    const endPt = window.DriveGpsFilter.normalizeCoords([tNow.points[tNow.points.length - 1]])[0];
 
+    let addrChanged = false;
     if (startPt) {
-      if (!trip.originAddress) {
-        trip.originAddress = await reverseGeocodeKakao(startPt[0], startPt[1]);
-        changed = true;
+      if (!tNow.originAddress) {
+        const resolved = await reverseGeocodeKakao(startPt[0], startPt[1]);
+        const target = getLive();
+        if (resolved && !target.originAddress) {
+          target.originAddress = resolved;
+          addrChanged = true;
+        }
       }
-      if (!trip.originName) {
+      const targetAfterO = getLive();
+      if (!targetAfterO.originName) {
         const alias = findSavedAliasNear(startPt[0], startPt[1]);
         if (alias) {
-          trip.originName = alias;
-          changed = true;
+          targetAfterO.originName = alias;
+          addrChanged = true;
         }
       }
     }
 
     if (endPt) {
-      if (!trip.destinationAddress) {
-        trip.destinationAddress = await reverseGeocodeKakao(endPt[0], endPt[1]);
-        changed = true;
+      const targetBeforeD = getLive();
+      if (!targetBeforeD.destinationAddress) {
+        const resolved = await reverseGeocodeKakao(endPt[0], endPt[1]);
+        const target = getLive();
+        if (resolved && !target.destinationAddress) {
+          target.destinationAddress = resolved;
+          addrChanged = true;
+        }
       }
-      if (!trip.destinationName) {
+      const targetAfterD = getLive();
+      if (!targetAfterD.destinationName) {
         const alias = findSavedAliasNear(endPt[0], endPt[1]);
         if (alias) {
-          trip.destinationName = alias;
-          changed = true;
+          targetAfterD.destinationName = alias;
+          addrChanged = true;
         }
       }
     }
 
-    if (changed) saveStore();
-    return trip;
+    if (addrChanged) {
+      saveStore();
+      renderAll();
+    }
+
+    // 2. SECOND: Optional OSRM Map Matching (never blocks address display!)
+    const tOsrm = getLive();
+    if (runOsrm && !tOsrm.osrmMatched) {
+      const res = await window.DriveGpsFilter.snapRouteToOSRM(tOsrm.points);
+      if (res.points.length >= 2) {
+        const target = getLive();
+        target.points = res.points;
+        target.osrmMatched = res.matched;
+        saveStore();
+      }
+    } else if (!tOsrm.osrmMatched) {
+      tOsrm.points = window.DriveGpsFilter.smoothDriveRoute(tOsrm.points);
+      saveStore();
+    }
+
+    return getLive();
   }
 
   // ==================== Trip Card Rendering ====================
