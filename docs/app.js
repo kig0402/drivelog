@@ -564,22 +564,108 @@
 
   function reverseGeocodeKakao(lat, lng) {
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+
+      const fallbackNominatim = async () => {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 5000);
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=ko`,
+            { signal: ctrl.signal }
+          );
+          clearTimeout(t);
+          if (res.ok) {
+            const data = await res.json();
+            const a = data?.address || {};
+            const parts = [a.city || a.county || a.province, a.borough || a.suburb || a.town || a.village, a.road || a.neighbourhood]
+              .filter(Boolean);
+            if (parts.length) return done(shortAddr(parts.join(' ')));
+          }
+        } catch {}
+        done(`${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+      };
+
       if (!kakaoGeocoder || !window.kakao?.maps?.services) {
-        return resolve(`${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+        fallbackNominatim();
+        return;
       }
+
+      const safetyTimer = setTimeout(() => fallbackNominatim(), 5000);
+
       kakaoGeocoder.coord2Address(lng, lat, (result, status) => {
         if (status === window.kakao.maps.services.Status.OK && result?.[0]) {
+          clearTimeout(safetyTimer);
           const r = result[0];
           const road = r.road_address?.address_name;
           const bld = r.road_address?.building_name;
           const jibun = r.address?.address_name;
           const formatted = bld ? `${shortAddr(road || jibun)} (${bld})` : (road || jibun);
-          resolve(formatted || `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+          return done(formatted || `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+        }
+        // Fallback 1: Kakao coord2RegionCode (works on highways, bridges, rural roads)
+        if (typeof kakaoGeocoder.coord2RegionCode === 'function') {
+          kakaoGeocoder.coord2RegionCode(lng, lat, (regRes, regStatus) => {
+            clearTimeout(safetyTimer);
+            if (regStatus === window.kakao.maps.services.Status.OK && regRes?.[0]) {
+              const region = regRes.find((x) => x.region_type === 'H') || regRes[0];
+              if (region?.address_name) return done(shortAddr(region.address_name));
+            }
+            fallbackNominatim();
+          });
         } else {
-          resolve(`${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+          clearTimeout(safetyTimer);
+          fallbackNominatim();
         }
       });
     });
+  }
+
+  let enrichingInProgress = false;
+
+  async function enrichMissingTripAddresses() {
+    if (enrichingInProgress || !navigator.onLine) return;
+    const isCoordOnly = (s) => /^\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\s*$/.test(String(s || ''));
+    const targets = store.trips.filter(
+      (t) =>
+        Array.isArray(t.points) &&
+        t.points.length >= 2 &&
+        (!t.originAddress || !t.destinationAddress || isCoordOnly(t.originAddress) || isCoordOnly(t.destinationAddress))
+    );
+    if (!targets.length) return;
+
+    enrichingInProgress = true;
+    try {
+      let anyUpdated = false;
+      for (const trip of targets) {
+        const prevO = trip.originAddress;
+        const prevD = trip.destinationAddress;
+        const prevON = trip.originName;
+        const prevDN = trip.destinationName;
+        if (isCoordOnly(trip.originAddress)) trip.originAddress = '';
+        if (isCoordOnly(trip.destinationAddress)) trip.destinationAddress = '';
+        await enrichTripMetadata(trip, settings.osrmEnabled);
+        if (
+          trip.originAddress !== prevO ||
+          trip.destinationAddress !== prevD ||
+          trip.originName !== prevON ||
+          trip.destinationName !== prevDN
+        ) {
+          anyUpdated = true;
+        }
+      }
+      if (anyUpdated) {
+        saveStore();
+        renderAll();
+      }
+    } finally {
+      enrichingInProgress = false;
+    }
   }
 
   async function enrichTripMetadata(trip, runOsrm = settings.osrmEnabled) {
@@ -2130,6 +2216,7 @@
           store.trips = sortTripsDesc(Array.from(localMap.values()));
           saveStore(true);
           renderAll();
+          enrichMissingTripAddresses();
         }
       } finally {
         fbApplyingRemote = false;
@@ -2841,11 +2928,16 @@
       showToast('로그아웃되었습니다.');
     });
 
-    // Pull pending trips whenever app resumes to foreground
+    // Pull pending trips & resolve any missing addresses whenever app resumes or comes online
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         pullPendingNativeTrips();
+        enrichMissingTripAddresses();
       }
+    });
+    window.addEventListener('online', () => {
+      enrichMissingTripAddresses();
+      pushDiffToFirebase();
     });
   }
 
@@ -2856,6 +2948,7 @@
   initFirebase();
   renderAll();
   initNativeBridge();
+  enrichMissingTripAddresses();
 
   if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
     navigator.serviceWorker.register('./sw.js?v=1.0.8').catch(() => {});
