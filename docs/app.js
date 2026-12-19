@@ -2333,11 +2333,25 @@
     renderTodayTab();
   }
 
+  function getTargetDateForMonth(targetYear, targetMonth, refDateKey = calSelectedDate) {
+    const refDay = parseDateKey(refDateKey).getDate();
+    const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+    let day = Math.min(refDay, maxDay);
+    const now = new Date();
+    if (targetYear === now.getFullYear() && targetMonth === now.getMonth()) {
+      day = Math.min(day, now.getDate());
+    }
+    return toDateKey(new Date(targetYear, targetMonth, day));
+  }
+
   function stepCalendarMonth(delta) {
     if (delta > 0 && !canGoNextCalMonth()) return;
     calMonth += delta;
     if (calMonth < 0) { calMonth = 11; calYear--; }
     if (calMonth > 11) { calMonth = 0; calYear++; }
+    calSelectedDate = getTargetDateForMonth(calYear, calMonth, calSelectedDate);
+    const dayTrips = sortTripsDesc(store.trips.filter((t) => t.date === calSelectedDate));
+    selectedCalTripId = dayTrips[0]?.id || null;
     renderCalendarTab();
   }
 
@@ -2453,10 +2467,18 @@
     for (let d = 1; d <= rem; d++) {
       cells.push({ dateKey: toDateKey(new Date(y, m + 1, d)), dayNum: d, other: true });
     }
+    const peekSelectedDate = getTargetDateForMonth(y, m, calSelectedDate);
     const gridHtml = cells.map((c) => {
       const info = byDate[c.dateKey];
       const isFuture = c.dateKey > todayStr;
-      const cls = ['cal-cell', c.other ? 'other-month' : '', isFuture ? 'future-day' : '', c.dateKey === todayStr ? 'today' : '', info ? 'has-drive' : ''].filter(Boolean).join(' ');
+      const cls = [
+        'cal-cell',
+        c.other ? 'other-month' : '',
+        isFuture ? 'future-day' : '',
+        c.dateKey === todayStr ? 'today' : '',
+        info ? 'has-drive' : '',
+        c.dateKey === peekSelectedDate ? 'selected' : ''
+      ].filter(Boolean).join(' ');
       const kmText = info ? formatCalKm(info.km) : '';
       const dotsHtml = info
         ? `<div class="cal-dots">${'<span class="cal-dot"></span>'.repeat(Math.min(3, info.count))}</div><div class="cal-km-mini">${kmText}</div>`
@@ -2464,11 +2486,24 @@
       const dayColorCls = getCalDayColorClass(c.dateKey);
       return `<div class="${cls}"><span class="cal-day-num ${dayColorCls}">${c.dayNum}</span>${dotsHtml}</div>`;
     }).join('');
+
+    const peekDayTrips = sortTripsDesc(store.trips.filter((t) => t.date === peekSelectedDate));
+    const peekTotalKm = peekDayTrips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
+    const peekSummary = peekDayTrips.length ? `${peekDayTrips.length}회 · 총 ${peekTotalKm.toFixed(1)} km` : '기록 없음';
+    const peekTripsHtml = peekDayTrips.length
+      ? peekDayTrips.slice(0, 2).map((t, i) => buildTripCardHtml(t, i === 0, 'peek')).join('')
+      : `<div class="card empty-state" style="padding:18px;"><div class="empty-state-desc">선택한 날짜에 주행기록이 없습니다.</div></div>`;
+
     return `
       <div class="card">
         <div class="cal-weekdays"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
         <div class="cal-grid">${gridHtml}</div>
       </div>
+      <div class="section-heading" style="margin-top:4px;margin-bottom:8px;">
+        <span style="font-size:14px;font-weight:800;">${formatKoreanDate(peekSelectedDate)}</span>
+        <span style="font-size:12px;color:var(--muted);">${peekSummary}</span>
+      </div>
+      <div class="trip-list">${peekTripsHtml}</div>
     `;
   }
 
