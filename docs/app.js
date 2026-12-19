@@ -431,23 +431,33 @@
       }
     });
 
-    // 4-tier vivid frequency palette (drawn lowest -> highest so hot roads shine on top)
+    // Compute max overlap frequency across the selected period for proportional 5-stage coloring
+    let maxFreq = 1;
+    cellTripSets.forEach((set) => {
+      if (set.size > maxFreq) maxFreq = set.size;
+    });
+
+    // 5-stage vivid spectrum: 연두 -> 하늘 -> 파랑 -> 오렌지 -> 빨강 (drawn lowest -> highest on top)
     const TIERS = [
-      { color: '#38bdf8', weight: 4.5, opacity: 0.78 }, // Tier 0: 1회 (적음)
-      { color: '#2563eb', weight: 5.5, opacity: 0.86 }, // Tier 1: 2~3회 (보통)
-      { color: '#f97316', weight: 6.5, opacity: 0.90 }, // Tier 2: 4~6회 (자주)
-      { color: '#dc2626', weight: 7.5, opacity: 0.95 }  // Tier 3: 7회+ (최다)
+      { color: '#84cc16', weight: 4.5, opacity: 0.80 }, // Tier 0: 연두색 (적음)
+      { color: '#38bdf8', weight: 5.2, opacity: 0.84 }, // Tier 1: 하늘색
+      { color: '#2563eb', weight: 6.0, opacity: 0.88 }, // Tier 2: 파란색 (보통)
+      { color: '#f97316', weight: 6.8, opacity: 0.92 }, // Tier 3: 오렌지색 (자주)
+      { color: '#dc2626', weight: 7.6, opacity: 0.96 }  // Tier 4: 빨간색 (최다)
     ];
 
     const getTier = (count) => {
-      if (count >= 7) return 3;
-      if (count >= 4) return 2;
-      if (count >= 2) return 1;
+      if (maxFreq <= 1) return 0;
+      const ratio = (count - 1) / (maxFreq - 1);
+      if (ratio >= 0.85) return 4;
+      if (ratio >= 0.65) return 3;
+      if (ratio >= 0.40) return 2;
+      if (ratio >= 0.18) return 1;
       return 0;
     };
 
     // Group contiguous segments by tier for crisp rendering & high performance
-    const tierPolylines = [[], [], [], []];
+    const tierPolylines = [[], [], [], [], []];
     normalizedRoutes.forEach((coords) => {
       let curTier = -1;
       let curRun = [];
@@ -469,7 +479,7 @@
     });
 
     if (infoEl) {
-      infoEl.textContent = `총 ${normalizedRoutes.length}개 주행 경로 분석 (빈도별 색상 표시)`;
+      infoEl.textContent = `총 ${normalizedRoutes.length}개 경로 · 최대 ${maxFreq}회 중첩 (비율별 5단계)`;
     }
 
     const isDark = resolveEffectiveTheme() === 'dark';
@@ -887,12 +897,32 @@
     showToast('주행기록을 삭제했습니다.');
   }
 
+  function formatCalKm(km) {
+    const val = Number(km || 0);
+    if (val >= 1) return `${Math.floor(val)}k`;
+    return val > 0 ? '<1k' : '';
+  }
+
+  function canGoNextToday() {
+    return todayDateKey < toDateKey(new Date());
+  }
+
+  function canGoNextCalMonth() {
+    const now = new Date();
+    return calYear < now.getFullYear() || (calYear === now.getFullYear() && calMonth < now.getMonth());
+  }
+
+  function canGoNextStat() {
+    return statOffset < 0;
+  }
+
   // ==================== TAB 1: TODAY ====================
   function renderTodayTab() {
     const nowKey = toDateKey(new Date());
+    if (todayDateKey > nowKey) todayDateKey = nowKey;
     const isNow = todayDateKey === nowKey;
     const diffDays = Math.round((parseDateKey(todayDateKey) - parseDateKey(nowKey)) / 86400000);
-    const relativeNames = { '-2': '그저께', '-1': '어제', '0': '오늘', '1': '내일', '2': '모레' };
+    const relativeNames = { '-2': '그저께', '-1': '어제', '0': '오늘' };
     const relName = relativeNames[String(diffDays)];
 
     const titleEl = document.getElementById('todayTitle');
@@ -911,6 +941,8 @@
       subEl.classList.add('hidden');
     }
     document.getElementById('btnTodayBackToNow').classList.toggle('hidden', isNow);
+    const nextBtn = document.getElementById('btnTodayNext');
+    if (nextBtn) nextBtn.disabled = !canGoNextToday();
 
     // Bluetooth pill status
     const btPill = document.getElementById('btnBtStatusPill');
@@ -961,12 +993,21 @@
     });
   }
 
-  // ==================== TAB 2: CALENDAR (Calendar View + Agenda View) ====================
+  // ==================== TAB 2: CALENDAR (Calendar View + Vertical Agenda View) ====================
   function renderCalendarTab() {
+    const now = new Date();
+    if (calYear > now.getFullYear() || (calYear === now.getFullYear() && calMonth > now.getMonth())) {
+      calYear = now.getFullYear();
+      calMonth = now.getMonth();
+    }
     document.getElementById('btnCalModeCalendar').classList.toggle('active', calViewMode === 'calendar');
     document.getElementById('btnCalModeList').classList.toggle('active', calViewMode === 'list');
     document.getElementById('calMonthSection').classList.toggle('hidden', calViewMode !== 'calendar');
     document.getElementById('calAgendaSection').classList.toggle('hidden', calViewMode !== 'list');
+    document.getElementById('calMonthStrip')?.classList.toggle('hidden', calViewMode !== 'calendar');
+
+    const calNextBtn = document.getElementById('btnCalNextMonth');
+    if (calNextBtn) calNextBtn.disabled = !canGoNextCalMonth();
 
     if (calViewMode === 'calendar') {
       renderCalendarMonthGrid();
@@ -1049,17 +1090,17 @@
     const gridEl = document.getElementById('calGrid');
     gridEl.innerHTML = cells.map((c) => {
       const info = byDate[c.dateKey];
+      const isFuture = c.dateKey > todayStr;
       const cls = [
         'cal-cell',
         c.other ? 'other-month' : '',
+        isFuture ? 'future-day' : '',
         c.dateKey === todayStr ? 'today' : '',
         info ? 'has-drive' : '',
         c.dateKey === calSelectedDate ? 'selected' : ''
       ].filter(Boolean).join(' ');
 
-      const kmText = info
-        ? (info.km >= 100 ? `${Math.round(info.km)}km` : `${info.km.toFixed(1)}km`)
-        : '';
+      const kmText = info ? formatCalKm(info.km) : '';
       const dotsHtml = info
         ? `<div class="cal-dots">${'<span class="cal-dot"></span>'.repeat(Math.min(3, info.count))}</div>
            <div class="cal-km-mini">${kmText}</div>`
@@ -1067,7 +1108,7 @@
 
       const dayColorCls = getCalDayColorClass(c.dateKey);
       return `
-        <button type="button" class="${cls}" data-cal-date="${c.dateKey}">
+        <button type="button" class="${cls}" data-cal-date="${c.dateKey}" ${isFuture ? 'disabled' : ''}>
           <span class="cal-day-num ${dayColorCls}">${c.dayNum}</span>
           ${dotsHtml}
         </button>
@@ -1076,6 +1117,7 @@
 
     gridEl.querySelectorAll('[data-cal-date]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (btn.dataset.calDate > toDateKey(new Date())) return;
         calSelectedDate = btn.dataset.calDate;
         const dt = parseDateKey(calSelectedDate);
         calYear = dt.getFullYear();
@@ -1158,42 +1200,59 @@
 
   function renderCalendarAgendaView() {
     const agendaEl = document.getElementById('calAgendaList');
-    document.getElementById('calMonthLabel').textContent = `${calYear}년 ${calMonth + 1}월`;
-    const ymPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
-
-    const monthSorted = sortTripsDesc(store.trips.filter((t) => String(t.date || '').startsWith(ymPrefix)));
-    if (!monthSorted.length) {
+    const allSorted = sortTripsDesc(store.trips);
+    if (!allSorted.length) {
       agendaEl.innerHTML = `
         <div class="card empty-state">
           <div class="empty-state-icon">📋</div>
-          <div class="empty-state-title">${calYear}년 ${calMonth + 1}월 주행기록이 없습니다</div>
-          <div class="empty-state-desc">좌우로 스와이프하거나 ‹ › 버튼으로 다른 달을 확인해 보세요.</div>
+          <div class="empty-state-title">저장된 주행기록이 없습니다</div>
+          <div class="empty-state-desc">주행기록이 쌓이면 최신 순으로 세로로 쭉 확인할 수 있습니다.</div>
         </div>
       `;
       return;
     }
 
-    // Group by date
-    const groups = new Map();
-    monthSorted.forEach((t) => {
-      if (!groups.has(t.date)) groups.set(t.date, []);
-      groups.get(t.date).push(t);
+    // Group vertically by Month (YYYY-MM) -> Date (YYYY-MM-DD)
+    const monthGroups = new Map();
+    allSorted.forEach((t) => {
+      const ym = String(t.date || '').slice(0, 7);
+      if (!monthGroups.has(ym)) monthGroups.set(ym, new Map());
+      const dateMap = monthGroups.get(ym);
+      if (!dateMap.has(t.date)) dateMap.set(t.date, []);
+      dateMap.get(t.date).push(t);
     });
 
     let html = '';
-    groups.forEach((trips, dateKey) => {
-      const sumKm = trips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
+    monthGroups.forEach((dateMap, ym) => {
+      const [y, m] = ym.split('-');
+      let monthKm = 0;
+      let monthCount = 0;
+      dateMap.forEach((list) => {
+        monthCount += list.length;
+        list.forEach((t) => { monthKm += Number(t.distanceKm || 0); });
+      });
+
       html += `
-        <div class="agenda-group">
-          <div class="agenda-date-header">
-            <span>${formatKoreanDate(dateKey)}</span>
-            <span class="agenda-date-total">${trips.length}회 · ${sumKm.toFixed(1)} km</span>
-          </div>
-          <div class="agenda-compact-list">
-            ${trips.map((t) => buildCompactAgendaItemHtml(t)).join('')}
-          </div>
+        <div class="agenda-month-divider">
+          <span>${y}년 ${Number(m)}월</span>
+          <span class="agenda-month-total">${monthCount}회 · 총 ${monthKm.toFixed(1)} km</span>
         </div>
       `;
+
+      dateMap.forEach((trips, dateKey) => {
+        const sumKm = trips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
+        html += `
+          <div class="agenda-group">
+            <div class="agenda-date-header">
+              <span>${formatKoreanDate(dateKey)}</span>
+              <span class="agenda-date-total">${trips.length}회 · ${sumKm.toFixed(1)} km</span>
+            </div>
+            <div class="agenda-compact-list">
+              ${trips.map((t) => buildCompactAgendaItemHtml(t)).join('')}
+            </div>
+          </div>
+        `;
+      });
     });
 
     agendaEl.innerHTML = html;
@@ -1229,21 +1288,35 @@
       };
     }
 
-    // Monthly
-    const first = new Date(now.getFullYear(), now.getMonth() + offsetOverride, 1);
-    const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+    if (statPeriod === 'monthly') {
+      const first = new Date(now.getFullYear(), now.getMonth() + offsetOverride, 1);
+      const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+      return {
+        startKey: toDateKey(first),
+        endKey: toDateKey(last),
+        label: `${first.getFullYear()}년 ${first.getMonth() + 1}월`,
+        sub: offsetOverride === 0 ? '이번 달' : `${Math.abs(offsetOverride)}개월 전`
+      };
+    }
+
+    // Yearly
+    const targetYear = now.getFullYear() + offsetOverride;
     return {
-      startKey: toDateKey(first),
-      endKey: toDateKey(last),
-      label: `${first.getFullYear()}년 ${first.getMonth() + 1}월`,
-      sub: offsetOverride === 0 ? '이번 달' : `${Math.abs(offsetOverride)}개월 ${offsetOverride < 0 ? '전' : '후'}`
+      startKey: `${targetYear}-01-01`,
+      endKey: `${targetYear}-12-31`,
+      label: `${targetYear}년`,
+      sub: offsetOverride === 0 ? '올해' : `${Math.abs(offsetOverride)}년 전`
     };
   }
 
   function renderStatsTab() {
+    if (statOffset > 0) statOffset = 0;
     document.querySelectorAll('.stat-period-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.period === statPeriod);
     });
+
+    const statNextBtn = document.getElementById('btnStatNext');
+    if (statNextBtn) statNextBtn.disabled = !canGoNextStat();
 
     const range = getStatPeriodRange();
     document.getElementById('statRangeLabel').textContent = range.label;
@@ -1291,7 +1364,7 @@
         const sum = periodTrips.filter((t) => t.date === key).reduce((s, t) => s + Number(t.distanceKm || 0), 0);
         buckets.push({ label: labels[i], val: sum });
       }
-    } else {
+    } else if (statPeriod === 'monthly') {
       titleEl.textContent = '주차별 주행거리 (km)';
       const startDt = parseDateKey(range.startKey);
       const endDt = parseDateKey(range.endKey);
@@ -1304,6 +1377,14 @@
         const k2 = toDateKey(new Date(startDt.getFullYear(), startDt.getMonth(), d2));
         const sum = periodTrips.filter((t) => t.date >= k1 && t.date <= k2).reduce((s, t) => s + Number(t.distanceKm || 0), 0);
         buckets.push({ label: `${w + 1}주`, val: sum });
+      }
+    } else {
+      titleEl.textContent = '월별 주행거리 (km)';
+      const yearStr = range.startKey.slice(0, 4);
+      for (let m = 1; m <= 12; m++) {
+        const ym = `${yearStr}-${String(m).padStart(2, '0')}`;
+        const sum = periodTrips.filter((t) => String(t.date || '').startsWith(ym)).reduce((s, t) => s + Number(t.distanceKm || 0), 0);
+        buckets.push({ label: `${m}월`, val: sum });
       }
     }
 
@@ -2124,14 +2205,18 @@
 
   // ==================== Navigation & Gesture Helpers ====================
   function stepTodayDay(delta) {
+    if (delta > 0 && !canGoNextToday()) return;
     const dt = parseDateKey(todayDateKey);
     dt.setDate(dt.getDate() + delta);
-    todayDateKey = toDateKey(dt);
+    const nextKey = toDateKey(dt);
+    const nowKey = toDateKey(new Date());
+    todayDateKey = nextKey > nowKey ? nowKey : nextKey;
     selectedTodayTripId = null;
     renderTodayTab();
   }
 
   function stepCalendarMonth(delta) {
+    if (delta > 0 && !canGoNextCalMonth()) return;
     calMonth += delta;
     if (calMonth < 0) { calMonth = 11; calYear--; }
     if (calMonth > 11) { calMonth = 0; calYear++; }
@@ -2139,7 +2224,8 @@
   }
 
   function stepStatPeriod(delta) {
-    statOffset += delta;
+    if (delta > 0 && !canGoNextStat()) return;
+    statOffset = Math.min(0, statOffset + delta);
     renderStatsTab();
   }
 
@@ -2251,8 +2337,9 @@
     }
     const gridHtml = cells.map((c) => {
       const info = byDate[c.dateKey];
-      const cls = ['cal-cell', c.other ? 'other-month' : '', c.dateKey === todayStr ? 'today' : '', info ? 'has-drive' : ''].filter(Boolean).join(' ');
-      const kmText = info ? (info.km >= 100 ? `${Math.round(info.km)}km` : `${info.km.toFixed(1)}km`) : '';
+      const isFuture = c.dateKey > todayStr;
+      const cls = ['cal-cell', c.other ? 'other-month' : '', isFuture ? 'future-day' : '', c.dateKey === todayStr ? 'today' : '', info ? 'has-drive' : ''].filter(Boolean).join(' ');
+      const kmText = info ? formatCalKm(info.km) : '';
       const dotsHtml = info
         ? `<div class="cal-dots">${'<span class="cal-dot"></span>'.repeat(Math.min(3, info.count))}</div><div class="cal-km-mini">${kmText}</div>`
         : '<div class="cal-dots"></div><div class="cal-km-placeholder"></div>';
@@ -2302,7 +2389,7 @@
     `;
   }
 
-  function attachConnectedSwipe(viewportId, trackId, prevId, nextId, { getPrevHtml, getNextHtml, onNext, onPrev }) {
+  function attachConnectedSwipe(viewportId, trackId, prevId, nextId, { getPrevHtml, getNextHtml, onNext, onPrev, canPrev = () => true, canNext = () => true }) {
     const viewport = document.getElementById(viewportId);
     const track = document.getElementById(trackId);
     const prevPane = document.getElementById(prevId);
@@ -2328,6 +2415,8 @@
 
     const animateTo = (dir) => {
       if (animating) return;
+      if (dir === 'next' && !canNext()) return;
+      if (dir === 'prev' && !canPrev()) return;
       animating = true;
       const w = (viewport.clientWidth || 360) + 16;
       if (!populated) {
@@ -2370,15 +2459,17 @@
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
         lock = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'h' : 'v';
         if (lock === 'h' && !populated) {
-          prevPane.innerHTML = getPrevHtml();
-          nextPane.innerHTML = getNextHtml();
+          if (canPrev()) prevPane.innerHTML = getPrevHtml();
+          if (canNext()) nextPane.innerHTML = getNextHtml();
           populated = true;
         }
       }
       if (lock !== 'h') return;
 
+      const allowed = dx < 0 ? canNext() : canPrev();
+      const visualDx = allowed ? dx : dx * 0.22; // gentle rubber-band at today/current boundary
       lastDx = dx;
-      track.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0)`;
+      track.style.transform = `translate3d(${visualDx.toFixed(1)}px, 0, 0)`;
     }, { passive: true });
 
     const finish = () => {
@@ -2392,8 +2483,10 @@
       const velocity = Math.abs(dx) / dt;
       const w = viewport.clientWidth || 360;
       const passed = Math.abs(dx) >= Math.min(62, w * 0.18) || (velocity > 0.38 && Math.abs(dx) >= 24);
+      const goingNext = dx < 0;
+      const allowed = goingNext ? canNext() : canPrev();
 
-      if (!passed) {
+      if (!passed || !allowed) {
         animating = true;
         track.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
         track.style.transform = 'translate3d(0, 0, 0)';
@@ -2401,7 +2494,7 @@
         return;
       }
 
-      animateTo(dx < 0 ? 'next' : 'prev');
+      animateTo(goingNext ? 'next' : 'prev');
     };
 
     viewport.addEventListener('touchend', finish, { passive: true });
@@ -2469,24 +2562,28 @@
       });
     });
 
-    // Connected 3-pane horizontal swipe navigation (date/title header stays fixed!)
+    // Connected 3-pane horizontal swipe navigation (date/title header stays fixed, future blocked!)
     todaySwipeCtrl = attachConnectedSwipe('todaySwipeViewport', 'todaySwipeTrack', 'todaySwipePrev', 'todaySwipeNext', {
       getPrevHtml: () => buildTodayPeekHtml(-1),
       getNextHtml: () => buildTodayPeekHtml(1),
       onPrev: () => stepTodayDay(-1),
-      onNext: () => stepTodayDay(1)
+      onNext: () => stepTodayDay(1),
+      canNext: () => canGoNextToday()
     });
     calSwipeCtrl = attachConnectedSwipe('calSwipeViewport', 'calSwipeTrack', 'calSwipePrev', 'calSwipeNext', {
       getPrevHtml: () => buildCalendarPeekHtml(-1),
       getNextHtml: () => buildCalendarPeekHtml(1),
       onPrev: () => stepCalendarMonth(-1),
-      onNext: () => stepCalendarMonth(1)
+      onNext: () => stepCalendarMonth(1),
+      canPrev: () => calViewMode === 'calendar',
+      canNext: () => calViewMode === 'calendar' && canGoNextCalMonth()
     });
     statSwipeCtrl = attachConnectedSwipe('statSwipeViewport', 'statSwipeTrack', 'statSwipePrev', 'statSwipeNext', {
       getPrevHtml: () => buildStatsPeekHtml(-1),
       getNextHtml: () => buildStatsPeekHtml(1),
       onPrev: () => stepStatPeriod(-1),
-      onNext: () => stepStatPeriod(1)
+      onNext: () => stepStatPeriod(1),
+      canNext: () => canGoNextStat()
     });
 
     // Map fullscreen expand / collapse buttons
