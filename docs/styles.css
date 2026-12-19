@@ -330,17 +330,20 @@ button {
   position: relative;
   overflow-x: clip;
   width: 100%;
+  min-height: calc(100dvh - 210px);
   touch-action: pan-y;
 }
 
 .swipe-track {
   position: relative;
   width: 100%;
+  min-height: calc(100dvh - 210px);
   will-change: transform;
 }
 
 .swipe-pane-current {
   width: 100%;
+  min-height: calc(100dvh - 210px);
 }
 
 .swipe-pane-peek {
