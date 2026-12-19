@@ -1340,7 +1340,7 @@
         list.forEach((t) => { monthKm += Number(t.distanceKm || 0); });
       });
 
-      html += `
+      html += `<section class="agenda-month-section">
         <div class="agenda-month-divider">
           <span>${y}년 ${Number(m)}월</span>
           <span class="agenda-month-total">${monthCount}회 · 총 ${monthKm.toFixed(1)} km</span>
@@ -1361,12 +1361,21 @@
           </div>
         `;
       });
+      html += '</section>';
     });
 
     agendaEl.innerHTML = html;
     agendaEl.querySelectorAll('[data-agenda-detail]').forEach((btn) => {
       btn.addEventListener('click', () => openTripDetailModal(btn.dataset.agendaDetail));
     });
+
+    // Align sticky month header flush right below Calendar tab's sticky header
+    const calTab = document.getElementById('tab-calendar');
+    const calHeader = calTab?.querySelector('.tab-sticky-header');
+    if (calTab && calHeader) {
+      const topOffset = Math.max(36, Math.round(calHeader.offsetHeight - 14));
+      calTab.style.setProperty('--cal-list-sticky-top', `${topOffset}px`);
+    }
   }
 
   // ==================== TAB 3: STATISTICS (Daily/Weekly/Monthly + Cumulative Heatmap Map) ====================

@@ -325,10 +325,10 @@ button {
   border-top: 1px solid var(--line);
 }
 
-/* Connected 3-Pane Horizontal Swipe Viewport */
+/* Connected 3-Pane Horizontal Swipe Viewport (overflow-x: clip preserves position:sticky!) */
 .swipe-viewport {
   position: relative;
-  overflow-x: hidden;
+  overflow-x: clip;
   width: 100%;
   touch-action: pan-y;
 }
@@ -402,21 +402,25 @@ button {
   pointer-events: none;
 }
 
+.agenda-month-section {
+  position: relative;
+  margin-bottom: 10px;
+}
+
 .agenda-month-divider {
+  position: sticky;
+  top: var(--cal-list-sticky-top, 42px);
+  z-index: 12;
+  background: var(--bg);
+  margin: 0 -16px 8px;
+  padding: 9px 16px 8px;
+  border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 6px 6px;
-  margin-top: 6px;
-  border-bottom: 1.5px solid var(--line);
   font-size: 0.96rem;
   font-weight: 800;
   color: var(--ink);
-}
-
-.agenda-month-divider:first-child {
-  margin-top: 0;
-  padding-top: 2px;
 }
 
 .agenda-month-total {
