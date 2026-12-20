@@ -205,6 +205,7 @@
   let kakaoReady = false;
   let kakaoFailed = false;
   let kakaoGeocoder = null;
+  let kakaoPlaces = null;
   let kakaoInitPromise = null;
   const mapInstances = {}; // { today, calendar, stats }
 
@@ -220,6 +221,7 @@
             kakaoReady = true;
             if (window.kakao.maps.services) {
               kakaoGeocoder = new window.kakao.maps.services.Geocoder();
+              kakaoPlaces = new window.kakao.maps.services.Places();
             }
             resolve(true);
           });
@@ -564,6 +566,71 @@
     return '';
   }
 
+  /**
+   * Look up the nearest representative business/landmark name (대표 상호) within 75m
+   * using Kakao Places categorySearch (sorted by distance).
+   */
+  function findNearestPlaceNameKakao(lat, lng) {
+    return new Promise((resolve) => {
+      if (!kakaoPlaces || !window.kakao?.maps?.services) return resolve('');
+
+      const categories = ['MT1', 'CE7', 'FD6', 'OL7', 'AT4', 'CT1', 'HP8', 'PO3', 'SC4', 'AD5', 'CS2', 'PK6'];
+      const loc = new window.kakao.maps.LatLng(lat, lng);
+      const opts = {
+        location: loc,
+        radius: 75,
+        size: 3,
+        sort: window.kakao.maps.services.SortBy.DISTANCE
+      };
+
+      let bestName = '';
+      let bestDist = Infinity;
+      let pending = categories.length;
+      let finished = false;
+
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        resolve(bestName);
+      };
+
+      const timer = setTimeout(finish, 3000);
+
+      categories.forEach((code) => {
+        try {
+          kakaoPlaces.categorySearch(code, (data, status) => {
+            if (!finished && status === window.kakao.maps.services.Status.OK && Array.isArray(data) && data.length) {
+              const top = data[0];
+              const d = Number(top.distance || 999);
+              // Give major landmarks/marts/cafes/restaurants a slight preference over generic parking lots
+              const weight = code === 'PK6' ? d + 18 : code === 'CS2' ? d + 8 : d;
+              if (top.place_name && weight < bestDist) {
+                bestDist = weight;
+                bestName = top.place_name.trim();
+              }
+            }
+            pending--;
+            if (pending <= 0) {
+              clearTimeout(timer);
+              finish();
+            }
+          }, opts);
+        } catch {
+          pending--;
+          if (pending <= 0) {
+            clearTimeout(timer);
+            finish();
+          }
+        }
+      });
+    });
+  }
+
+  function extractBuildingName(addr) {
+    const m = String(addr || '').match(/\(([^()]{2,30})\)\s*$/);
+    return m ? m[1].trim() : '';
+  }
+
   function reverseGeocodeKakao(lat, lng) {
     return new Promise((resolve) => {
       let settled = false;
@@ -682,7 +749,13 @@
         (t) =>
           Array.isArray(t.points) &&
           t.points.length >= 2 &&
-          (!t.originAddress || !t.destinationAddress || isCoordOnly(t.originAddress) || isCoordOnly(t.destinationAddress))
+          (
+            !t.originAddress ||
+            !t.destinationAddress ||
+            isCoordOnly(t.originAddress) ||
+            isCoordOnly(t.destinationAddress) ||
+            (!t.poiChecked && (!t.originName || !t.destinationName))
+          )
       )
       .map((t) => t.id);
 
@@ -745,9 +818,13 @@
       }
       const targetAfterO = getLive();
       if (!targetAfterO.originName) {
+        // 1. Saved user alias (150m) -> 2. Building name from road address -> 3. Nearest Kakao POI (대표 상호)
         const alias = findSavedAliasNear(startPt[0], startPt[1]);
-        if (alias) {
-          targetAfterO.originName = alias;
+        const bldName = extractBuildingName(targetAfterO.originAddress);
+        const poiName = alias || bldName || await findNearestPlaceNameKakao(startPt[0], startPt[1]);
+        const targetFinalO = getLive();
+        if (poiName && !targetFinalO.originName) {
+          targetFinalO.originName = poiName;
           addrChanged = true;
         }
       }
@@ -765,12 +842,22 @@
       }
       const targetAfterD = getLive();
       if (!targetAfterD.destinationName) {
+        // 1. Saved user alias (150m) -> 2. Building name from road address -> 3. Nearest Kakao POI (대표 상호)
         const alias = findSavedAliasNear(endPt[0], endPt[1]);
-        if (alias) {
-          targetAfterD.destinationName = alias;
+        const bldName = extractBuildingName(targetAfterD.destinationAddress);
+        const poiName = alias || bldName || await findNearestPlaceNameKakao(endPt[0], endPt[1]);
+        const targetFinalD = getLive();
+        if (poiName && !targetFinalD.destinationName) {
+          targetFinalD.destinationName = poiName;
           addrChanged = true;
         }
       }
+    }
+
+    const tMark = getLive();
+    if (!tMark.poiChecked) {
+      tMark.poiChecked = true;
+      addrChanged = true;
     }
 
     if (addrChanged) {
