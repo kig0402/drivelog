@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.17" />
+  <link rel="stylesheet" href="styles.css?v=1.0.22" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -344,7 +344,7 @@
       <div class="settings-section">
         <div class="settings-title">
           <span>🔄 앱 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.21</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.22</span>
         </div>
         <div class="settings-data-grid">
           <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱 새로고침</button>
@@ -487,6 +487,34 @@
     </div>
   </div>
 
+  <!-- ==================== WAYPOINT (경유지) EDITOR MODAL ==================== -->
+  <div id="waypointModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>📍 경유지 관리</h3>
+        <button class="modal-close-btn" data-close="waypointModal">✕</button>
+      </div>
+      <p id="waypointTripSummary" class="hint-text" style="margin-bottom:10px;"></p>
+      <div id="waypointList" class="wp-list"></div>
+      <form id="waypointAddForm" class="modal-form">
+        <label>
+          경유지 추가
+          <input type="text" id="waypointInput" placeholder="예: 롯데몰 동부산점, 스타벅스, 주유소" maxlength="40" autocomplete="off" />
+        </label>
+        <div class="quick-alias-chips">
+          <button type="button" class="alias-chip wp-chip" data-wp="카페">☕ 카페</button>
+          <button type="button" class="alias-chip wp-chip" data-wp="마트">🛒 마트</button>
+          <button type="button" class="alias-chip wp-chip" data-wp="주유소">⛽ 주유소</button>
+          <button type="button" class="alias-chip wp-chip" data-wp="식당">🍽️ 식당</button>
+          <button type="button" class="alias-chip wp-chip" data-wp="아울렛">🛍️ 아울렛</button>
+        </div>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button type="submit" class="btn-primary btn-sm">+ 경유지 추가</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ==================== TRIP DETAIL POPUP MODAL (from Calendar List View) ==================== -->
   <div id="tripDetailModal" class="modal-backdrop hidden">
     <div class="modal-box">
@@ -538,7 +566,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.21"></script>
-  <script src="app.js?v=1.0.21"></script>
+  <script src="gpsFilter.js?v=1.0.22"></script>
+  <script src="app.js?v=1.0.22"></script>
 </body>
 </html>

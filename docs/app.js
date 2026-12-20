@@ -793,6 +793,9 @@
       merged.points = existing.points;
       merged.osrmMatched = true;
     }
+    if ((!Array.isArray(merged.waypoints) || !merged.waypoints.length) && Array.isArray(existing.waypoints) && existing.waypoints.length) {
+      merged.waypoints = existing.waypoints;
+    }
     return merged;
   }
 
@@ -968,6 +971,15 @@
     const destMain = trip.destinationName || shortAddr(trip.destinationAddress) || '도착지 주소 확인 중...';
     const destSub = trip.destinationName && trip.destinationAddress ? shortAddr(trip.destinationAddress) : '';
 
+    const waypoints = Array.isArray(trip.waypoints) ? trip.waypoints.filter(Boolean) : [];
+    const waypointsHtml = waypoints.map((wp, idx) => `
+      <div class="place-row waypoint-row">
+        <span class="place-dot waypoint"></span>
+        <span class="place-text">${escapeHtml(wp)}<span class="place-sub">경유 ${idx + 1}</span></span>
+        <button type="button" class="place-edit-btn" data-edit-waypoints="${escapeHtml(trip.id)}">관리</button>
+      </div>
+    `).join('');
+
     const memoText = String(trip.memo || '').trim();
     const memoPreviewHtml = memoText
       ? `<div class="trip-memo-preview">📝 ${escapeHtml(memoText)}</div>`
@@ -1004,6 +1016,7 @@
             <span class="place-text">${escapeHtml(originMain)}${originSub ? `<span class="place-sub">${escapeHtml(originSub)}</span>` : ''}</span>
             <button type="button" class="place-edit-btn" data-edit-place="origin" data-trip-id="${escapeHtml(trip.id)}">수정</button>
           </div>
+          ${waypointsHtml}
           <div class="place-row">
             <span class="place-dot end"></span>
             <span class="place-text">${escapeHtml(destMain)}${destSub ? `<span class="place-sub">${escapeHtml(destSub)}</span>` : ''}</span>
@@ -1016,7 +1029,8 @@
         <div class="trip-card-footer">
           <div class="trip-card-left-actions">
             <button type="button" class="trip-map-btn" data-open-map="${escapeHtml(trip.id)}">🗺️ 주행지도</button>
-            <button type="button" class="trip-memo-btn ${memoText ? 'has-memo' : ''}" data-edit-memo="${escapeHtml(trip.id)}">📝 ${memoText ? '메모 수정' : '메모'}</button>
+            <button type="button" class="trip-memo-btn ${memoText ? 'has-memo' : ''}" data-edit-memo="${escapeHtml(trip.id)}">📝 ${memoText ? '메모' : '메모'}</button>
+            <button type="button" class="trip-wp-btn ${waypoints.length ? 'has-wp' : ''}" data-edit-waypoints="${escapeHtml(trip.id)}">📍 경유지${waypoints.length ? `(${waypoints.length})` : ''}</button>
           </div>
           <div class="trip-card-actions">
             <button type="button" class="text-action-btn danger" data-delete-trip="${escapeHtml(trip.id)}">삭제</button>
@@ -1033,7 +1047,8 @@
           e.target.closest('[data-edit-place]') ||
           e.target.closest('[data-delete-trip]') ||
           e.target.closest('[data-open-map]') ||
-          e.target.closest('[data-edit-memo]')
+          e.target.closest('[data-edit-memo]') ||
+          e.target.closest('[data-edit-waypoints]')
         ) return;
         if (onSelectTrip) onSelectTrip(card.dataset.tripId);
       });
@@ -1050,6 +1065,13 @@
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         openMemoEditModal(btn.dataset.editMemo);
+      });
+    });
+
+    container.querySelectorAll('[data-edit-waypoints]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openWaypointModal(btn.dataset.editWaypoints);
       });
     });
 
@@ -1078,8 +1100,10 @@
 
     const originText = trip.originName || shortAddr(trip.originAddress) || '출발지';
     const destText = trip.destinationName || shortAddr(trip.destinationAddress) || '도착지';
+    const wpList = Array.isArray(trip.waypoints) ? trip.waypoints.filter(Boolean) : [];
+    const routeSummary = [originText, ...wpList, destText].join(' → ');
     document.getElementById('popupMapTitle').textContent = `${trip.date} · ${formatTimeHHMM(trip.startTime)} → ${formatTimeHHMM(trip.endTime)}`;
-    document.getElementById('popupMapSub').textContent = `${originText} → ${destText}`;
+    document.getElementById('popupMapSub').textContent = routeSummary;
     document.getElementById('popupMapDist').textContent = `${Number(trip.distanceKm || 0).toFixed(2)} km`;
     document.getElementById('popupMapDur').textContent = formatDurationKo(trip.durationSec);
     document.getElementById('popupMapSpeed').textContent = `${Number(trip.avgSpeedKmh || 0).toFixed(1)} / ${Number(trip.maxSpeedKmh || 0).toFixed(0)} km/h`;
@@ -1142,6 +1166,74 @@
     showToast(clearMemo ? '메모를 삭제했습니다.' : '주행 메모를 저장했습니다.');
   }
 
+  // ==================== Waypoint (경유지) Editor Modal ====================
+  let editingWaypointTripId = null;
+
+  function openWaypointModal(tripId) {
+    const trip = store.trips.find((t) => t.id === tripId);
+    if (!trip) return;
+    document.getElementById('tripDetailModal')?.classList.add('hidden');
+    activeDetailTripId = null;
+
+    editingWaypointTripId = tripId;
+    const o = trip.originName || shortAddr(trip.originAddress) || '출발';
+    const d = trip.destinationName || shortAddr(trip.destinationAddress) || '도착';
+    document.getElementById('waypointTripSummary').textContent =
+      `${trip.date} · ${formatTimeHHMM(trip.startTime)}~${formatTimeHHMM(trip.endTime)} (${o} → ${d})`;
+    document.getElementById('waypointInput').value = '';
+    renderWaypointModalList();
+    document.getElementById('waypointModal').classList.remove('hidden');
+    setTimeout(() => document.getElementById('waypointInput').focus(), 80);
+  }
+
+  function renderWaypointModalList() {
+    const listEl = document.getElementById('waypointList');
+    const trip = store.trips.find((t) => t.id === editingWaypointTripId);
+    if (!listEl || !trip) return;
+    const wps = Array.isArray(trip.waypoints) ? trip.waypoints.filter(Boolean) : [];
+    if (!wps.length) {
+      listEl.innerHTML = '<div class="hint-text" style="margin:0 0 6px;">등록된 경유지가 없습니다. 아래에서 경유지를 추가해 주세요.</div>';
+      return;
+    }
+    listEl.innerHTML = wps.map((wp, idx) => `
+      <div class="wp-item">
+        <div class="wp-item-left">
+          <span class="wp-num">${idx + 1}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(wp)}</span>
+        </div>
+        <button type="button" class="wp-del-btn" data-del-wp="${idx}">삭제</button>
+      </div>
+    `).join('');
+    listEl.querySelectorAll('[data-del-wp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.delWp);
+        trip.waypoints = wps.filter((_, i) => i !== idx);
+        saveStore();
+        renderWaypointModalList();
+        renderAll();
+        showToast('경유지를 삭제했습니다.');
+      });
+    });
+  }
+
+  function addWaypointFromInput() {
+    const trip = store.trips.find((t) => t.id === editingWaypointTripId);
+    const input = document.getElementById('waypointInput');
+    if (!trip || !input) return;
+    const val = input.value.trim();
+    if (!val) return;
+    if (!Array.isArray(trip.waypoints)) trip.waypoints = [];
+    trip.waypoints.push(val);
+    input.value = '';
+    saveStore();
+    renderWaypointModalList();
+    renderAll();
+    if (!document.getElementById('searchModal').classList.contains('hidden')) {
+      renderSearchResults();
+    }
+    showToast(`경유지 '${val}'을(를) 추가했습니다.`);
+  }
+
   // ==================== Search Modal (Date / Place / Memo) ====================
   function openSearchModal() {
     document.getElementById('searchModal').classList.remove('hidden');
@@ -1166,6 +1258,7 @@
         t.destinationName,
         t.originAddress,
         t.destinationAddress,
+        ...(Array.isArray(t.waypoints) ? t.waypoints : []),
         t.memo,
         t.btDeviceName
       ].filter(Boolean).join(' ').toLowerCase();
@@ -1476,6 +1569,8 @@
     const endClock = formatTimeHHMM(t.endTime);
     const origin = t.originName || shortAddr(t.originAddress) || '출발지';
     const dest = t.destinationName || shortAddr(t.destinationAddress) || '도착지';
+    const wps = Array.isArray(t.waypoints) ? t.waypoints.filter(Boolean) : [];
+    const routeText = [origin, ...wps, dest].join(' → ');
     const hasMemo = Boolean(String(t.memo || '').trim());
     return `
       <button type="button" class="agenda-compact-item" data-agenda-detail="${escapeHtml(t.id)}">
@@ -1483,7 +1578,7 @@
           <span class="agenda-compact-time">${startClock} → ${endClock}${hasMemo ? ' 📝' : ''}</span>
           <span class="agenda-compact-km">${Number(t.distanceKm || 0).toFixed(1)} km</span>
         </div>
-        <div class="agenda-compact-route">${escapeHtml(origin)} → ${escapeHtml(dest)}</div>
+        <div class="agenda-compact-route">${escapeHtml(routeText)}</div>
       </button>
     `;
   }
@@ -2978,6 +3073,17 @@
       saveMemoEdit(false);
     });
     document.getElementById('btnClearMemo').addEventListener('click', () => saveMemoEdit(true));
+
+    document.getElementById('waypointAddForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      addWaypointFromInput();
+    });
+    document.querySelectorAll('.wp-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.getElementById('waypointInput').value = chip.dataset.wp;
+        document.getElementById('waypointInput').focus();
+      });
+    });
 
     document.getElementById('btnThemeToggle').addEventListener('click', () => {
       const order = ['system', 'light', 'dark'];

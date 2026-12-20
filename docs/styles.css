@@ -658,7 +658,12 @@ button {
 }
 
 .place-dot.start { background: var(--green); }
+.place-dot.waypoint { background: var(--amber); }
 .place-dot.end { background: var(--red); }
+
+.place-row.waypoint-row {
+  background: var(--amber-bg);
+}
 
 .place-text {
   flex: 1;
@@ -739,6 +744,79 @@ button {
   background: var(--amber-bg);
   color: var(--amber);
   border-color: transparent;
+}
+
+.trip-wp-btn {
+  border: 1px solid var(--line);
+  background: var(--surface-alt);
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 6px 9px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.trip-wp-btn.has-wp {
+  background: var(--amber-bg);
+  color: var(--amber);
+  border-color: transparent;
+}
+
+.wp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.wp-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.wp-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wp-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--amber);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.wp-del-btn {
+  border: none;
+  background: var(--red-bg);
+  color: var(--red);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 7px;
+  flex: none;
 }
 
 .trip-memo-preview {
@@ -1336,7 +1414,8 @@ button {
 }
 
 #memoEditModal,
-#placeEditModal {
+#placeEditModal,
+#waypointModal {
   z-index: 140;
 }
 
