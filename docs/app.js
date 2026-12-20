@@ -399,9 +399,34 @@
   }
 
   /**
+   * Resample a polyline so consecutive points are at most `stepM` meters apart.
+   * Ensures straight highways (whose simplified vertices can be 500m+ apart)
+   * are sampled densely and uniformly for accurate overlap heatmapping.
+   */
+  function resampleRouteForHeatmap(coords, stepM = 35) {
+    if (!Array.isArray(coords) || coords.length < 2) return coords || [];
+    const out = [coords[0]];
+    for (let i = 0; i < coords.length - 1; i++) {
+      const a = coords[i];
+      const b = coords[i + 1];
+      const dist = window.DriveGpsFilter.haversineMeters(a[0], a[1], b[0], b[1]);
+      if (dist > stepM) {
+        const steps = Math.min(200, Math.ceil(dist / stepM));
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
+  /**
    * ★ CORE FEATURE: Render ALL trips in selected period overlapped on ONE map
-   * with high-readability segment-frequency thermal colors (sky -> cobalt -> orange -> red)
-   * and automatic LatLngBounds fitting!
+   * with 5-stage proportional thermal colors (연두 -> 하늘 -> 파랑 -> 오렌지 -> 빨강)
+   * using dense resampling + 3x3 neighbor cell matching so round-trip highways
+   * (상행/하행 분리 차로 포함) are solidly & uniformly colored without patchy gaps!
    */
   async function renderCumulativeRoutesOnMap(trips) {
     const inst = await ensureMap('stats', 'statMapCanvas');
@@ -415,17 +440,24 @@
       return;
     }
 
-    // Count how many distinct trips pass through each ~65m road cell
+    // ~65m grid cells + 35m dense resampling
+    const LAT_SCALE = 1700;
+    const LNG_SCALE = 1350;
     const cellTripSets = new Map();
     const normalizedRoutes = [];
+    const denseRoutes = [];
+
     validTrips.forEach((trip, tripIdx) => {
       const coords = window.DriveGpsFilter.normalizeCoords(trip.points);
       if (coords.length < 2) return;
       normalizedRoutes.push(coords);
-      for (let i = 0; i < coords.length - 1; i++) {
-        const midLat = (coords[i][0] + coords[i + 1][0]) * 0.5;
-        const midLng = (coords[i][1] + coords[i + 1][1]) * 0.5;
-        const key = `${Math.round(midLat * 1500)}_${Math.round(midLng * 1200)}`;
+      const dense = resampleRouteForHeatmap(coords, 35);
+      denseRoutes.push(dense);
+
+      for (let i = 0; i < dense.length; i++) {
+        const r = Math.round(dense[i][0] * LAT_SCALE);
+        const c = Math.round(dense[i][1] * LNG_SCALE);
+        const key = `${r}_${c}`;
         let set = cellTripSets.get(key);
         if (!set) {
           set = new Set();
@@ -435,10 +467,44 @@
       }
     });
 
-    // Compute max overlap frequency across the selected period for proportional 5-stage coloring
+    // Query distinct trip count in 3x3 cell neighborhood (~65m radius -> handles expressway median & grid edges!)
+    const freqCache = new Map();
+    const getCellFreq = (r, c) => {
+      const centerKey = `${r}_${c}`;
+      if (freqCache.has(centerKey)) return freqCache.get(centerKey);
+      const union = new Set();
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const s = cellTripSets.get(`${r + dr}_${c + dc}`);
+          if (s) s.forEach((id) => union.add(id));
+        }
+      }
+      const count = Math.max(1, union.size);
+      freqCache.set(centerKey, count);
+      return count;
+    };
+
+    // Compute frequencies per dense segment and find global maxFreq for this period
     let maxFreq = 1;
-    cellTripSets.forEach((set) => {
-      if (set.size > maxFreq) maxFreq = set.size;
+    const routeSegFreqs = denseRoutes.map((dense) => {
+      const freqs = new Array(dense.length - 1);
+      for (let i = 0; i < dense.length - 1; i++) {
+        const midLat = (dense[i][0] + dense[i + 1][0]) * 0.5;
+        const midLng = (dense[i][1] + dense[i + 1][1]) * 0.5;
+        const f = getCellFreq(Math.round(midLat * LAT_SCALE), Math.round(midLng * LNG_SCALE));
+        freqs[i] = f;
+        if (f > maxFreq) maxFreq = f;
+      }
+      // 3-segment median smoothing to eliminate isolated 1-step flickers
+      if (freqs.length >= 3) {
+        const smoothed = freqs.slice();
+        for (let i = 1; i < freqs.length - 1; i++) {
+          const a = freqs[i - 1], b = freqs[i], c = freqs[i + 1];
+          smoothed[i] = a + b + c - Math.min(a, b, c) - Math.max(a, b, c);
+        }
+        return smoothed;
+      }
+      return freqs;
     });
 
     // 5-stage vivid spectrum: 연두 -> 하늘 -> 파랑 -> 오렌지 -> 빨강 (drawn lowest -> highest on top)
@@ -462,21 +528,18 @@
 
     // Group contiguous segments by tier for crisp rendering & high performance
     const tierPolylines = [[], [], [], [], []];
-    normalizedRoutes.forEach((coords) => {
+    denseRoutes.forEach((dense, rIdx) => {
+      const freqs = routeSegFreqs[rIdx];
       let curTier = -1;
       let curRun = [];
-      for (let i = 0; i < coords.length - 1; i++) {
-        const a = coords[i];
-        const b = coords[i + 1];
-        const key = `${Math.round(((a[0] + b[0]) * 0.5) * 1500)}_${Math.round(((a[1] + b[1]) * 0.5) * 1200)}`;
-        const freq = cellTripSets.get(key)?.size || 1;
-        const tier = getTier(freq);
+      for (let i = 0; i < dense.length - 1; i++) {
+        const tier = getTier(freqs[i]);
         if (tier !== curTier) {
           if (curRun.length >= 2) tierPolylines[curTier].push(curRun);
           curTier = tier;
-          curRun = [a, b];
+          curRun = [dense[i], dense[i + 1]];
         } else {
-          curRun.push(b);
+          curRun.push(dense[i + 1]);
         }
       }
       if (curRun.length >= 2 && curTier >= 0) tierPolylines[curTier].push(curRun);
