@@ -3618,8 +3618,13 @@
 
   function updateCarOdometerIfHigher(odo, recordDate = '') {
     const n = Math.max(0, Number(odo || 0));
+    if (n <= 0) return;
     const today = toDateKey(new Date());
-    if (liveState.active && recordDate === today && n > 0) {
+    const effDate = recordDate || today;
+    const baseDate = store.car.odometerUpdatedDate || '';
+
+    // 주행 중 오늘 날짜로 입력한 경우: 수동 입력값 무조건 우선 + 이미 달린 거리 오프셋 기록
+    if (liveState.active && effDate === today) {
       store.car.odometer = n;
       store.car.odometerExact = n;
       store.car.odometerUpdatedDate = today;
@@ -3627,10 +3632,12 @@
       liveState.odoSyncOffsetKm = Number(liveState.distanceKm || 0);
       return;
     }
-    if (n > (store.car.odometer || 0)) {
+
+    // 기준일 이후(또는 동일 날짜)의 최신 기록에 수동 입력한 경우: 크든 작든 수동 입력값 무조건 우선
+    if (!baseDate || effDate >= baseDate) {
       store.car.odometer = n;
       store.car.odometerExact = n;
-      store.car.odometerUpdatedDate = recordDate || today;
+      store.car.odometerUpdatedDate = effDate;
       store.car.updatedAt = Date.now();
     }
   }
