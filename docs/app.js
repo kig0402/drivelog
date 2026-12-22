@@ -4856,6 +4856,18 @@
     });
   }
 
+  async function findNearbyMaintShopKakao(lat, lng) {
+    if (!window.kakao?.maps?.services) {
+      initKakaoSdk();
+      return null;
+    }
+    const places = new window.kakao.maps.services.Places();
+    const loc = new window.kakao.maps.LatLng(lat, lng);
+    const autoQName = await kakaoSearchKeyword(places, '오토큐', loc, 70);
+    if (autoQName) return autoQName;
+    return await kakaoSearchKeyword(places, '자동차정비', loc, 70);
+  }
+
   async function findNearbyAutoPlaceKakao(lat, lng) {
     if (!window.kakao?.maps?.services) {
       initKakaoSdk();
@@ -4868,13 +4880,7 @@
     const gasName = await kakaoSearchCategory(places, 'OL7', loc, 65);
     if (gasName) return { type: 'fuel', name: gasName };
 
-    // 2. 정비소 (기아 오토큐 우선, 일반 자동차정비 포함)
-    const autoQName = await kakaoSearchKeyword(places, '오토큐', loc, 70);
-    if (autoQName) return { type: 'maint', name: autoQName };
-    const maintName = await kakaoSearchKeyword(places, '자동차정비', loc, 70);
-    if (maintName) return { type: 'maint', name: maintName };
-
-    // 3. 세차장
+    // 2. 세차장
     const washName = await kakaoSearchKeyword(places, '세차', loc, 70);
     if (washName) return { type: 'wash', name: washName };
 
@@ -4914,6 +4920,8 @@
     }
   }
 
+  let lastMaintLookupTs = 0;
+
   async function handleGasStationStopCheck(lat, lng, speedKmh, source) {
     if (settings.fuelStationAlertEnabled === false) return;
     if (!liveState.active) {
@@ -4927,8 +4935,22 @@
     const now = Date.now();
     if (now < gasPromptCooldownUntil) return;
 
-    // 정차 중이 아니면(속도 8km/h 이상) 리셋
-    if (Number(speedKmh || 0) >= 8) {
+    const spd = Number(speedKmh || 0);
+
+    // ★ 정비소(오토큐 등): 반경 70m 이내 + 시속 10km 미만이면 즉시 인식 (도착 후 바로 시동 끄는 경우 대응)
+    if (spd < 10 && now - lastMaintLookupTs >= 15000) {
+      lastMaintLookupTs = now;
+      const maintName = await findNearbyMaintShopKakao(lat, lng);
+      if (maintName) {
+        gasPromptCooldownUntil = now + 15 * 60 * 1000; // 15분 쿨다운
+        gasStopAnchor = null;
+        showPlaceStopPrompt('maint', maintName);
+        return;
+      }
+    }
+
+    // 정차 중이 아니면(속도 8km/h 이상) 주유소/세차장 1분 정차 앵커 리셋
+    if (spd >= 8) {
       gasStopAnchor = null;
       return;
     }
