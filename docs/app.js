@@ -1710,10 +1710,7 @@
 
     let html = '';
     if (dayTrips.length) {
-      if (!selectedCalTripId || !dayTrips.some((t) => t.id === selectedCalTripId)) {
-        selectedCalTripId = dayTrips[0].id;
-      }
-      html += dayTrips.map((t) => buildTripCardHtml(t, t.id === selectedCalTripId, 'calendar')).join('');
+      html += `<div class="agenda-compact-list">${dayTrips.map((t) => buildCompactAgendaItemHtml(t)).join('')}</div>`;
     }
     if (extraItems.length) {
       html += `<div class="cal-day-extra-list">${extraItems.join('')}</div>`;
@@ -1721,9 +1718,8 @@
 
     listEl.innerHTML = html;
     if (dayTrips.length) {
-      bindTripListEvents(listEl, (id) => {
-        selectedCalTripId = id;
-        renderCalendarTab();
+      listEl.querySelectorAll('[data-agenda-detail]').forEach((btn) => {
+        btn.addEventListener('click', () => openTripDetailModal(btn.dataset.agendaDetail));
       });
     }
   }
@@ -2914,7 +2910,7 @@
     const peekTotalKm = peekDayTrips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
     const peekSummary = peekDayTrips.length ? `${peekDayTrips.length}회 · 총 ${peekTotalKm.toFixed(1)} km` : '기록 없음';
     const peekTripsHtml = peekDayTrips.length
-      ? peekDayTrips.slice(0, 2).map((t, i) => buildTripCardHtml(t, i === 0, 'peek')).join('')
+      ? `<div class="agenda-compact-list">${peekDayTrips.slice(0, 3).map((t) => buildCompactAgendaItemHtml(t)).join('')}</div>`
       : `<div class="card empty-state" style="padding:18px;"><div class="empty-state-desc">선택한 날짜에 주행기록이 없습니다.</div></div>`;
 
     return `
@@ -3085,6 +3081,7 @@
   let todaySwipeCtrl = null;
   let calSwipeCtrl = null;
   let statSwipeCtrl = null;
+  let carCostSwipeCtrl = null;
 
   const fullscreenPlaceholders = new Map();
 
@@ -3162,6 +3159,12 @@
       onPrev: () => stepStatPeriod(-1),
       onNext: () => stepStatPeriod(1),
       canNext: () => canGoNextStat()
+    });
+    carCostSwipeCtrl = attachConnectedSwipe('carCostSwipeViewport', 'carCostSwipeTrack', 'carCostSwipePrev', 'carCostSwipeNext', {
+      getPrevHtml: () => buildCarCostSnapshot(-1).bodyHtml,
+      getNextHtml: () => buildCarCostSnapshot(1).bodyHtml,
+      onPrev: () => stepCarCostPeriod(-1),
+      onNext: () => stepCarCostPeriod(1)
     });
 
     // Map fullscreen expand / collapse buttons
@@ -4077,15 +4080,20 @@
   }
 
   // ==================== Car Cost Stats (나의 차량 유지비 in Stats Tab) ====================
-  function renderCarCostStats() {
-    const titleEl = document.getElementById('carCostTitle');
-    const bodyEl = document.getElementById('carCostBody');
-    if (!titleEl || !bodyEl) return;
+  function stepCarCostPeriod(delta) {
+    if (carCostPeriod === 'day') {
+      carCostDayMonth += delta;
+      while (carCostDayMonth < 1) { carCostDayMonth += 12; carCostDayYear--; }
+      while (carCostDayMonth > 12) { carCostDayMonth -= 12; carCostDayYear++; }
+    } else if (carCostPeriod === 'month') {
+      carCostMonthYear += delta;
+    } else {
+      carCostYearEnd += delta * 5;
+    }
+    renderCarCostStats();
+  }
 
-    document.querySelectorAll('.car-cost-period-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.carPeriod === carCostPeriod);
-    });
-
+  function buildCarCostSnapshot(delta = 0) {
     const fuelLogs = store.fuelLogs || [];
     const maintLogs = store.maintenanceLogs || [];
     const washLogs = store.washLogs || [];
@@ -4097,16 +4105,20 @@
     let bars = [];
 
     if (carCostPeriod === 'day') {
-      const ym = `${carCostDayYear}-${String(carCostDayMonth).padStart(2, '0')}`;
-      title = `${carCostDayYear}년 ${carCostDayMonth}월`;
+      let y = carCostDayYear;
+      let m = carCostDayMonth + delta;
+      while (m < 1) { m += 12; y--; }
+      while (m > 12) { m -= 12; y++; }
+      const ym = `${y}-${String(m).padStart(2, '0')}`;
+      title = `${y}년 ${m}월`;
       const dayMap = new Map();
       fuelLogs.filter((f) => (f.date || '').startsWith(ym)).forEach((f) => {
         fuelCost += Number(f.totalCost || 0);
         dayMap.set(f.date, (dayMap.get(f.date) || 0) + Number(f.totalCost || 0));
       });
-      maintLogs.filter((m) => (m.date || '').startsWith(ym)).forEach((m) => {
-        maintCost += Number(m.totalCost || 0);
-        dayMap.set(m.date, (dayMap.get(m.date) || 0) + Number(m.totalCost || 0));
+      maintLogs.filter((mt) => (mt.date || '').startsWith(ym)).forEach((mt) => {
+        maintCost += Number(mt.totalCost || 0);
+        dayMap.set(mt.date, (dayMap.get(mt.date) || 0) + Number(mt.totalCost || 0));
       });
       washLogs.filter((w) => (w.date || '').startsWith(ym)).forEach((w) => {
         washCost += Number(w.totalCost || 0);
@@ -4117,8 +4129,9 @@
         val
       }));
     } else if (carCostPeriod === 'month') {
-      const yStr = String(carCostMonthYear);
-      title = `${carCostMonthYear}년`;
+      const y = carCostMonthYear + delta;
+      const yStr = String(y);
+      title = `${y}년`;
       const mTotals = Array.from({ length: 12 }, () => 0);
       fuelLogs.filter((f) => (f.date || '').startsWith(yStr)).forEach((f) => {
         fuelCost += Number(f.totalCost || 0);
@@ -4137,7 +4150,7 @@
       });
       bars = mTotals.map((val, idx) => ({ label: `${idx + 1}`, val }));
     } else {
-      const endY = carCostYearEnd;
+      const endY = carCostYearEnd + delta * 5;
       const startY = endY - 4;
       title = `${startY}년 ~ ${endY}년`;
       const yMap = new Map();
@@ -4166,7 +4179,6 @@
       bars = Array.from(yMap.entries()).map(([y, val]) => ({ label: `${y}`, val }));
     }
 
-    titleEl.textContent = title;
     const totalCost = fuelCost + maintCost + washCost;
     const maxVal = Math.max(1, ...bars.map((b) => b.val));
 
@@ -4178,7 +4190,7 @@
       return formatNumber(amt);
     };
 
-    bodyEl.innerHTML = `
+    const bodyHtml = `
       <div class="car-cost-summary-grid">
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">주유비</div><div class="car-cost-pill-val">${formatKRW(fuelCost)}</div></div>
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">정비비</div><div class="car-cost-pill-val">${formatKRW(maintCost)}</div></div>
@@ -4202,6 +4214,21 @@
         </div>
       `}
     `;
+    return { title, bodyHtml };
+  }
+
+  function renderCarCostStats() {
+    const titleEl = document.getElementById('carCostTitle');
+    const bodyEl = document.getElementById('carCostBody');
+    if (!titleEl || !bodyEl) return;
+
+    document.querySelectorAll('.car-cost-period-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.carPeriod === carCostPeriod);
+    });
+
+    const snap = buildCarCostSnapshot(0);
+    titleEl.textContent = snap.title;
+    bodyEl.innerHTML = snap.bodyHtml;
   }
 
   // ==================== Modals: Consumable, Fuel, Maintenance, Wash, Custom Alert ====================
@@ -4388,26 +4415,12 @@
       });
     });
     document.getElementById('btnCarCostPrev')?.addEventListener('click', () => {
-      if (carCostPeriod === 'day') {
-        carCostDayMonth--;
-        if (carCostDayMonth < 1) { carCostDayMonth = 12; carCostDayYear--; }
-      } else if (carCostPeriod === 'month') {
-        carCostMonthYear--;
-      } else {
-        carCostYearEnd -= 5;
-      }
-      renderCarCostStats();
+      if (carCostSwipeCtrl) carCostSwipeCtrl.animateTo('prev');
+      else stepCarCostPeriod(-1);
     });
     document.getElementById('btnCarCostNext')?.addEventListener('click', () => {
-      if (carCostPeriod === 'day') {
-        carCostDayMonth++;
-        if (carCostDayMonth > 12) { carCostDayMonth = 1; carCostDayYear++; }
-      } else if (carCostPeriod === 'month') {
-        carCostMonthYear++;
-      } else {
-        carCostYearEnd += 5;
-      }
-      renderCarCostStats();
+      if (carCostSwipeCtrl) carCostSwipeCtrl.animateTo('next');
+      else stepCarCostPeriod(1);
     });
     document.getElementById('btnCarCostNow')?.addEventListener('click', () => {
       const now = new Date();

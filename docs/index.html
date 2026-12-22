@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.24" />
+  <link rel="stylesheet" href="styles.css?v=1.0.25" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -251,7 +251,7 @@
                     <button class="btn-soft btn-sm map-expand-btn" data-expand-map="stats" data-card-id="statMapCard" title="지도 전체화면 확대">⛶ 확대</button>
                   </div>
                 </div>
-                <div id="statMapCanvas" class="map-canvas tall"></div>
+                <div id="statMapCanvas" class="map-canvas stat-mini"></div>
                 <div class="map-footer-note">
                   <span id="statMapInfo">선택 기간의 모든 경로가 반투명 중첩으로 표시됩니다.</span>
                   <span class="heatmap-legend">
@@ -270,29 +270,37 @@
                 </div>
                 <div id="statBarChart" class="bar-chart"></div>
               </div>
-
-              <!-- ★ 나의 차량 유지비 (Car Cost Stats Block) -->
-              <div id="carCostStatsCard" class="card">
-                <div class="car-cost-header">
-                  <span class="settings-title" style="margin:0;">🚗 나의 차량 유지비</span>
-                  <div class="segmented" role="tablist">
-                    <button type="button" class="seg-btn car-cost-period-btn active" data-car-period="day">일간</button>
-                    <button type="button" class="seg-btn car-cost-period-btn" data-car-period="month">월간</button>
-                    <button type="button" class="seg-btn car-cost-period-btn" data-car-period="year">연간</button>
-                  </div>
-                </div>
-                <div class="car-cost-nav">
-                  <div style="display:flex;align-items:center;gap:4px;">
-                    <button type="button" id="btnCarCostPrev" class="icon-nav-btn" aria-label="이전 기간">‹</button>
-                    <span id="carCostTitle" class="car-cost-title">2026년 12월</span>
-                    <button type="button" id="btnCarCostNext" class="icon-nav-btn" aria-label="다음 기간">›</button>
-                  </div>
-                  <button type="button" id="btnCarCostNow" class="chip-btn">현재</button>
-                </div>
-                <div id="carCostBody"></div>
-              </div>
             </div>
             <div id="statSwipeNext" class="swipe-pane-peek next"></div>
+          </div>
+        </div>
+
+        <!-- ★ 나의 차량 유지비 (상단 주행기록과 스와이프 별개) -->
+        <div id="carCostStatsCard" class="card" style="margin-top:10px;">
+          <div class="car-cost-header">
+            <span class="settings-title" style="margin:0;">🚗 나의 차량 유지비</span>
+            <div class="segmented" role="tablist">
+              <button type="button" class="seg-btn car-cost-period-btn active" data-car-period="day">일간</button>
+              <button type="button" class="seg-btn car-cost-period-btn" data-car-period="month">월간</button>
+              <button type="button" class="seg-btn car-cost-period-btn" data-car-period="year">연간</button>
+            </div>
+          </div>
+          <div class="car-cost-nav">
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button type="button" id="btnCarCostPrev" class="icon-nav-btn" aria-label="이전 기간">‹</button>
+              <span id="carCostTitle" class="car-cost-title">2026년 12월</span>
+              <button type="button" id="btnCarCostNext" class="icon-nav-btn" aria-label="다음 기간">›</button>
+            </div>
+            <button type="button" id="btnCarCostNow" class="chip-btn">현재</button>
+          </div>
+          <div id="carCostSwipeViewport" class="swipe-viewport">
+            <div id="carCostSwipeTrack" class="swipe-track">
+              <div id="carCostSwipePrev" class="swipe-pane-peek prev"></div>
+              <div class="swipe-pane-current">
+                <div id="carCostBody"></div>
+              </div>
+              <div id="carCostSwipeNext" class="swipe-pane-peek next"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -425,7 +433,7 @@
       <div class="settings-section">
         <div class="settings-title">
           <span>🔄 앱 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.24</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.25</span>
         </div>
         <div class="settings-data-grid">
           <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱 새로고침</button>
@@ -879,7 +887,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.23"></script>
-  <script src="app.js?v=1.0.23"></script>
+  <script src="gpsFilter.js?v=1.0.25"></script>
+  <script src="app.js?v=1.0.25"></script>
 </body>
 </html>

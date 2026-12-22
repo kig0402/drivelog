@@ -974,6 +974,10 @@ button {
   height: 360px;
 }
 
+.map-canvas.stat-mini {
+  height: 112px;
+}
+
 .map-footer-note {
   padding: 8px 13px;
   font-size: 11.5px;
@@ -1561,6 +1565,20 @@ button {
   border-radius: 20px;
   padding: 18px 18px 22px;
   box-shadow: var(--shadow-md);
+}
+
+#tripDetailModal {
+  padding: 6px;
+}
+
+#tripDetailModal .modal-box {
+  max-width: 552px;
+  padding: 14px 10px 16px;
+  border-radius: 16px;
+}
+
+#tripDetailModal .trip-card {
+  padding: 11px 10px;
 }
 
 .modal-header {
@@ -2323,8 +2341,22 @@ button {
 /* ==================== Form Helpers & Settings Alerts ==================== */
 .form-grid-2 {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.form-grid-2 > label,
+.modal-form label {
+  min-width: 0;
+}
+
+.modal-form input,
+.modal-form textarea,
+.modal-form select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .fuel-calc-box {
