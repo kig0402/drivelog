@@ -1629,31 +1629,19 @@
     });
   }
 
-  function renderCalendarSelectedDayList() {
-    const dayTrips = sortTripsDesc(store.trips.filter((t) => t.date === calSelectedDate));
-    const dayFuels = (store.fuelLogs || []).filter((f) => f.date === calSelectedDate);
-    const dayMaints = (store.maintenanceLogs || []).filter((m) => m.date === calSelectedDate);
-    const dayWashes = (store.washLogs || []).filter((w) => w.date === calSelectedDate);
-    const dayCons = (store.consumables || []).filter((c) => c.lastReplacedDate === calSelectedDate);
-    const dayAlerts = (store.customAlerts || []).filter((a) => a.date === calSelectedDate);
+  function getDayExtraCounts(dateKey) {
+    const fuels = (store.fuelLogs || []).filter((f) => f.date === dateKey);
+    const maints = (store.maintenanceLogs || []).filter((m) => m.date === dateKey);
+    const washes = (store.washLogs || []).filter((w) => w.date === dateKey);
+    const cons = (store.consumables || []).filter((c) => c.lastReplacedDate === dateKey);
+    const alerts = (store.customAlerts || []).filter((a) => a.date === dateKey);
+    return { fuels, maints, washes, cons, alerts };
+  }
 
-    document.getElementById('calSelectedDateTitle').textContent = formatKoreanDate(calSelectedDate);
-    const totalKm = dayTrips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
-    const summaryParts = [];
-    if (dayTrips.length) summaryParts.push(`주행 ${dayTrips.length}회 (${totalKm.toFixed(1)} km)`);
-    if (dayFuels.length) summaryParts.push(`주유 ${dayFuels.length}`);
-    if (dayMaints.length) summaryParts.push(`정비 ${dayMaints.length}`);
-    if (dayWashes.length) summaryParts.push(`세차 ${dayWashes.length}`);
-    if (dayCons.length) summaryParts.push(`소모품 ${dayCons.length}`);
-    if (dayAlerts.length) summaryParts.push(`알림 ${dayAlerts.length}`);
-
-    document.getElementById('calSelectedDateSummary').textContent = summaryParts.length
-      ? summaryParts.join(' · ')
-      : '기록 없음';
-
-    const listEl = document.getElementById('calDayTripList');
+  function buildDayExtraCardsHtml(dateKey) {
+    const { fuels, maints, washes, cons, alerts } = getDayExtraCounts(dateKey);
     const extraItems = [];
-    dayFuels.forEach((f) => {
+    fuels.forEach((f) => {
       extraItems.push(`
         <div class="car-log-card" style="cursor:default;">
           <div class="car-log-top">
@@ -1664,7 +1652,7 @@
         </div>
       `);
     });
-    dayMaints.forEach((m) => {
+    maints.forEach((m) => {
       extraItems.push(`
         <div class="car-log-card" style="cursor:default;">
           <div class="car-log-top">
@@ -1676,7 +1664,7 @@
         </div>
       `);
     });
-    dayWashes.forEach((w) => {
+    washes.forEach((w) => {
       extraItems.push(`
         <div class="car-log-card" style="cursor:default;">
           <div class="car-log-top">
@@ -1688,20 +1676,43 @@
         </div>
       `);
     });
-    dayCons.forEach((c) => {
+    cons.forEach((c) => {
       extraItems.push(`
         <div class="car-log-card" style="cursor:default;">
           <div class="car-log-sub">🔩 소모품 교체 · <strong>${escapeHtml(c.name)}</strong> (${formatNumber(c.lastReplacedOdometer)} km)</div>
         </div>
       `);
     });
-    dayAlerts.forEach((a) => {
+    alerts.forEach((a) => {
       extraItems.push(`
         <div class="car-log-card" style="cursor:default;">
           <div class="car-log-sub">🔔 케어 알림 · <strong>${escapeHtml(a.title)}</strong>${a.memo ? ` — ${escapeHtml(a.memo)}` : ''}</div>
         </div>
       `);
     });
+    return extraItems;
+  }
+
+  function renderCalendarSelectedDayList() {
+    const dayTrips = sortTripsDesc(store.trips.filter((t) => t.date === calSelectedDate));
+    const { fuels, maints, washes, cons, alerts } = getDayExtraCounts(calSelectedDate);
+
+    document.getElementById('calSelectedDateTitle').textContent = formatKoreanDate(calSelectedDate);
+    const totalKm = dayTrips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
+    const summaryParts = [];
+    if (dayTrips.length) summaryParts.push(`주행 ${dayTrips.length}회 (${totalKm.toFixed(1)} km)`);
+    if (fuels.length) summaryParts.push(`주유 ${fuels.length}`);
+    if (maints.length) summaryParts.push(`정비 ${maints.length}`);
+    if (washes.length) summaryParts.push(`세차 ${washes.length}`);
+    if (cons.length) summaryParts.push(`소모품 ${cons.length}`);
+    if (alerts.length) summaryParts.push(`알림 ${alerts.length}`);
+
+    document.getElementById('calSelectedDateSummary').textContent = summaryParts.length
+      ? summaryParts.join(' · ')
+      : '기록 없음';
+
+    const listEl = document.getElementById('calDayTripList');
+    const extraItems = buildDayExtraCardsHtml(calSelectedDate);
 
     if (!dayTrips.length && !extraItems.length) {
       listEl.innerHTML = `<div class="card empty-state" style="padding:18px;"><div class="empty-state-desc">선택한 날짜에 기록이 없습니다.</div></div>`;
@@ -1773,55 +1784,90 @@
   function renderCalendarAgendaView() {
     const agendaEl = document.getElementById('calAgendaList');
     const allSorted = sortTripsDesc(store.trips);
-    if (!allSorted.length) {
+
+    // Collect all unique dates across trips + car logs + consumables + custom alerts
+    const dateSet = new Set();
+    allSorted.forEach((t) => { if (t.date) dateSet.add(t.date); });
+    (store.fuelLogs || []).forEach((f) => { if (f.date) dateSet.add(f.date); });
+    (store.maintenanceLogs || []).forEach((m) => { if (m.date) dateSet.add(m.date); });
+    (store.washLogs || []).forEach((w) => { if (w.date) dateSet.add(w.date); });
+    (store.consumables || []).forEach((c) => { if (c.lastReplacedDate) dateSet.add(c.lastReplacedDate); });
+    (store.customAlerts || []).forEach((a) => { if (a.date) dateSet.add(a.date); });
+
+    const allDates = Array.from(dateSet).sort((a, b) => b.localeCompare(a));
+    if (!allDates.length) {
       agendaEl.innerHTML = `
         <div class="card empty-state">
           <div class="empty-state-icon">📋</div>
-          <div class="empty-state-title">저장된 주행기록이 없습니다</div>
-          <div class="empty-state-desc">주행기록이 쌓이면 최신 순으로 세로로 쭉 확인할 수 있습니다.</div>
+          <div class="empty-state-title">저장된 기록이 없습니다</div>
+          <div class="empty-state-desc">주행·주유·정비·세차·소모품 기록이 쌓이면 최신 순으로 세로로 쭉 확인할 수 있습니다.</div>
         </div>
       `;
       return;
     }
 
+    const tripsByDate = new Map();
+    allSorted.forEach((t) => {
+      if (!tripsByDate.has(t.date)) tripsByDate.set(t.date, []);
+      tripsByDate.get(t.date).push(t);
+    });
+
     // Group vertically by Month (YYYY-MM) -> Date (YYYY-MM-DD)
     const monthGroups = new Map();
-    allSorted.forEach((t) => {
-      const ym = String(t.date || '').slice(0, 7);
-      if (!monthGroups.has(ym)) monthGroups.set(ym, new Map());
-      const dateMap = monthGroups.get(ym);
-      if (!dateMap.has(t.date)) dateMap.set(t.date, []);
-      dateMap.get(t.date).push(t);
+    allDates.forEach((dk) => {
+      const ym = dk.slice(0, 7);
+      if (!monthGroups.has(ym)) monthGroups.set(ym, []);
+      monthGroups.get(ym).push(dk);
     });
 
     let html = '';
-    monthGroups.forEach((dateMap, ym) => {
+    monthGroups.forEach((dates, ym) => {
       const [y, m] = ym.split('-');
       let monthKm = 0;
-      let monthCount = 0;
-      dateMap.forEach((list) => {
-        monthCount += list.length;
+      let monthTripCount = 0;
+      let monthExtraCount = 0;
+
+      dates.forEach((dk) => {
+        const list = tripsByDate.get(dk) || [];
+        monthTripCount += list.length;
         list.forEach((t) => { monthKm += Number(t.distanceKm || 0); });
+        const ex = getDayExtraCounts(dk);
+        monthExtraCount += ex.fuels.length + ex.maints.length + ex.washes.length + ex.cons.length + ex.alerts.length;
       });
+
+      const monthSummaryParts = [];
+      if (monthTripCount) monthSummaryParts.push(`${monthTripCount}회 · 총 ${monthKm.toFixed(1)} km`);
+      if (monthExtraCount) monthSummaryParts.push(`관리 ${monthExtraCount}건`);
 
       html += `<section class="agenda-month-section">
         <div class="agenda-month-divider">
           <span>${y}년 ${Number(m)}월</span>
-          <span class="agenda-month-total">${monthCount}회 · 총 ${monthKm.toFixed(1)} km</span>
+          <span class="agenda-month-total">${monthSummaryParts.join(' · ')}</span>
         </div>
       `;
 
-      dateMap.forEach((trips, dateKey) => {
+      dates.forEach((dateKey) => {
+        const trips = tripsByDate.get(dateKey) || [];
+        const ex = getDayExtraCounts(dateKey);
+        const extraHtml = buildDayExtraCardsHtml(dateKey);
         const sumKm = trips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
+
+        const dayParts = [];
+        if (trips.length) dayParts.push(`${trips.length}회 · ${sumKm.toFixed(1)} km`);
+        if (ex.fuels.length) dayParts.push(`주유 ${ex.fuels.length}`);
+        if (ex.maints.length) dayParts.push(`정비 ${ex.maints.length}`);
+        if (ex.washes.length) dayParts.push(`세차 ${ex.washes.length}`);
+        if (ex.cons.length) dayParts.push(`소모품 ${ex.cons.length}`);
+        if (ex.alerts.length) dayParts.push(`알림 ${ex.alerts.length}`);
+
         html += `
           <div class="agenda-group">
             <div class="agenda-date-header">
               <span>${formatKoreanDate(dateKey)}</span>
-              <span class="agenda-date-total">${trips.length}회 · ${sumKm.toFixed(1)} km</span>
+              <span class="agenda-date-total">${dayParts.join(' · ')}</span>
             </div>
-            <div class="agenda-compact-list">
-              ${trips.map((t) => buildCompactAgendaItemHtml(t)).join('')}
-            </div>
+            ${trips.length ? `<div class="agenda-compact-list">${trips.map((t) => buildCompactAgendaItemHtml(t)).join('')}</div>` : ''}
+            ${extraHtml.length ? `<div class="cal-day-extra-list" style="${trips.length ? 'margin-top:7px;' : 'margin-top:0;'}">${extraHtml.join('')}</div>` : ''}
           </div>
         `;
       });
