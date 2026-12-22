@@ -27,6 +27,7 @@
     targetBtName: '',
     osrmEnabled: true,
     careNotifEnabled: true,
+    fuelStationAlertEnabled: true,
     placeAliases: [] // [{ name, lat, lng }]
   };
 
@@ -2178,6 +2179,7 @@
         liveState.points.push([nextPt.lat, nextPt.lng, nextPt.ts, Math.round(check.speedKmh * 10) / 10]);
         liveState.lastBrowserPt = nextPt;
         updateLiveBannerUI();
+        handleGasStationStopCheck(nextPt.lat, nextPt.lng, check.speedKmh, liveState.source);
       },
       (err) => console.warn('Geolocation error:', err.message),
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
@@ -2265,6 +2267,13 @@
         liveState.currentSpeedKmh = snap.currentSpeedKmh || 0;
         liveState.maxSpeedKmh = snap.maxSpeedKmh || 0;
         liveState.source = snap.source || 'manual';
+        if (Array.isArray(snap.points) && snap.points.length) {
+          const last = snap.points[snap.points.length - 1];
+          if (Array.isArray(last) && last.length >= 2) {
+            liveState.lastNativePt = { lat: Number(last[0]), lng: Number(last[1]), speedKmh: Number(snap.currentSpeedKmh || 0) };
+            handleGasStationStopCheck(liveState.lastNativePt.lat, liveState.lastNativePt.lng, liveState.lastNativePt.speedKmh, liveState.source);
+          }
+        }
         updateLiveBannerUI();
         const manualBtn = document.getElementById('btnManualDrive');
         if (manualBtn) {
@@ -2275,6 +2284,7 @@
 
       np.addListener('tripFinished', async (data) => {
         liveState.active = false;
+        resetGasStationStopState();
         updateLiveBannerUI();
         if (data?.trip) {
           await ingestTrip(data.trip);
@@ -2327,6 +2337,8 @@
     document.getElementById('chkAutoBtTracking').checked = settings.autoBtTracking;
     const careChk = document.getElementById('chkCareNotifEnabled');
     if (careChk) careChk.checked = settings.careNotifEnabled !== false;
+    const fuelAlertChk = document.getElementById('chkFuelStationAlert');
+    if (fuelAlertChk) fuelAlertChk.checked = settings.fuelStationAlertEnabled !== false;
     document.getElementById('settingsSelectedBt').textContent = settings.targetBtAddress
       ? `${settings.targetBtName} (${settings.targetBtAddress})`
       : '미지정';
@@ -3358,6 +3370,11 @@
       settings.careNotifEnabled = e.target.checked;
       saveSettings();
       showToast(settings.careNotifEnabled ? '소모품·케어 알림을 켰습니다.' : '소모품·케어 알림을 껐습니다.');
+    });
+    document.getElementById('chkFuelStationAlert')?.addEventListener('change', (e) => {
+      settings.fuelStationAlertEnabled = e.target.checked;
+      saveSettings();
+      showToast(settings.fuelStationAlertEnabled ? '주유소 정차 자동 알림을 켰습니다.' : '주유소 정차 자동 알림을 껐습니다.');
     });
     document.getElementById('btnSettingsAddAlert')?.addEventListener('click', () => {
       openCustomAlertModal(null);
@@ -4736,6 +4753,146 @@
       showToast('알림을 삭제했습니다.');
     });
   }
+
+  // ==================== Gas Station 1-Min Stop Detection (BT Connected) ====================
+  let gasStopAnchor = null; // { lat, lng, sinceMs }
+  let gasLookupCache = { lat: 0, lng: 0, ts: 0, stationName: null };
+  let gasPromptCooldownUntil = 0;
+  let lastDetectedGasStation = '';
+
+  function resetGasStationStopState() {
+    gasStopAnchor = null;
+  }
+
+  function findNearbyGasStationKakao(lat, lng) {
+    return new Promise((resolve) => {
+      if (!window.kakao?.maps?.services) {
+        initKakaoSdk();
+        return resolve(null);
+      }
+      try {
+        const places = new window.kakao.maps.services.Places();
+        const loc = new window.kakao.maps.LatLng(lat, lng);
+        places.categorySearch(
+          'OL7',
+          (data, status) => {
+            if (status === window.kakao.maps.services.Status.OK && Array.isArray(data) && data.length) {
+              const nearest = data[0];
+              const dist = Number(nearest.distance || 999);
+              if (dist <= 65 && nearest.place_name) {
+                return resolve(nearest.place_name);
+              }
+            }
+            resolve(null);
+          },
+          { location: loc, radius: 65, sort: window.kakao.maps.services.SortBy.DISTANCE }
+        );
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function showGasStationPrompt(stationName) {
+    lastDetectedGasStation = stationName || '주유소';
+    const textEl = document.getElementById('gasStationPromptText');
+    if (textEl) {
+      textEl.textContent = `'${lastDetectedGasStation}'에 1분 이상 정차 중입니다. 지금 주유 기록을 남기시겠습니까?`;
+    }
+    document.getElementById('gasStationPromptModal')?.classList.remove('hidden');
+
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification('⛽ 주유소 정차 감지', {
+          body: `${lastDetectedGasStation}에 1분 이상 정차 중입니다. 주유 기록을 남겨보세요.`
+        });
+      } catch {}
+    }
+  }
+
+  async function handleGasStationStopCheck(lat, lng, speedKmh, source) {
+    if (settings.fuelStationAlertEnabled === false) return;
+    if (!liveState.active) {
+      gasStopAnchor = null;
+      return;
+    }
+    // 조건: 차량 블루투스에 연결되어 있을 것
+    if (source !== 'bluetooth') return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    const now = Date.now();
+    if (now < gasPromptCooldownUntil) return;
+
+    // 정차 중이 아니면(속도 8km/h 이상) 리셋
+    if (Number(speedKmh || 0) >= 8) {
+      gasStopAnchor = null;
+      return;
+    }
+
+    if (!gasStopAnchor) {
+      gasStopAnchor = { lat, lng, sinceMs: now };
+      return;
+    }
+
+    const movedM = window.DriveGpsFilter?.haversineMeters
+      ? window.DriveGpsFilter.haversineMeters(gasStopAnchor.lat, gasStopAnchor.lng, lat, lng)
+      : 0;
+
+    // 35m 이상 이동했으면 새 위치로 앵커 재설정
+    if (movedM > 35) {
+      gasStopAnchor = { lat, lng, sinceMs: now };
+      return;
+    }
+
+    // 1분(60초) 이상 정차 확인
+    if (now - gasStopAnchor.sinceMs < 60000) return;
+
+    // 같은 위치 15초 이내 중복 API 호출 방지
+    const distFromCache = window.DriveGpsFilter?.haversineMeters
+      ? window.DriveGpsFilter.haversineMeters(gasLookupCache.lat, gasLookupCache.lng, lat, lng)
+      : 999;
+
+    let stationName = null;
+    if (distFromCache < 50 && now - gasLookupCache.ts < 15000) {
+      stationName = gasLookupCache.stationName;
+    } else {
+      stationName = await findNearbyGasStationKakao(lat, lng);
+      gasLookupCache = { lat, lng, ts: now, stationName };
+    }
+
+    if (stationName) {
+      gasPromptCooldownUntil = now + 15 * 60 * 1000; // 15분 쿨다운
+      gasStopAnchor = null;
+      showGasStationPrompt(stationName);
+    }
+  }
+
+  document.getElementById('btnOpenFuelFromPrompt')?.addEventListener('click', () => {
+    document.getElementById('gasStationPromptModal')?.classList.add('hidden');
+    activeTab = 'car';
+    carSubTab = 'fuel';
+    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'car'));
+    document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === 'tab-car'));
+    renderCarTab();
+    openFuelModal(null);
+    const stInput = document.getElementById('fuelStationInput');
+    if (stInput && lastDetectedGasStation) {
+      stInput.value = lastDetectedGasStation;
+    }
+  });
+
+  // 정차 중 GPS 콜백이 뜸할 때도 1분 경과를 감지할 수 있도록 5초마다 확인
+  setInterval(() => {
+    if (!liveState.active || liveState.source !== 'bluetooth') return;
+    const pt = liveState.lastNativePt
+      ? liveState.lastNativePt
+      : liveState.lastBrowserPt
+        ? { lat: liveState.lastBrowserPt.lat, lng: liveState.lastBrowserPt.lng, speedKmh: liveState.currentSpeedKmh }
+        : null;
+    if (pt) {
+      handleGasStationStopCheck(pt.lat, pt.lng, pt.speedKmh, liveState.source);
+    }
+  }, 5000);
 
   // ==================== Bootstrap ====================
   applyTheme();
