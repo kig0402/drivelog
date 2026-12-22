@@ -1059,14 +1059,14 @@ button {
 }
 
 .cal-cell {
-  min-height: 54px;
+  min-height: 76px;
   border: 1.5px solid transparent;
   border-radius: 11px;
   background: transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 2px;
   padding: 5px 2px 4px;
   position: relative;
@@ -1146,6 +1146,36 @@ button {
 
 .cal-km-placeholder {
   height: 12px;
+}
+
+.cal-indices-mini {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  margin-top: 1px;
+}
+
+.cal-index-tag {
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.15;
+  padding: 1px 3px;
+  border-radius: 4px;
+  white-space: nowrap;
+  letter-spacing: -0.3px;
+}
+
+.cal-index-tag.fuel { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.cal-index-tag.maint { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.cal-index-tag.wash { background: rgba(59, 130, 246, 0.14); color: #2563eb; }
+.cal-index-tag.cons { background: rgba(139, 92, 246, 0.14); color: #7c3aed; }
+.cal-index-tag.alert { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+
+.cal-cell.selected .cal-index-tag {
+  background: rgba(255, 255, 255, 0.24) !important;
+  color: #ffffff !important;
 }
 
 /* Agenda View */
@@ -1292,6 +1322,30 @@ button {
   margin-left: 3px;
 }
 
+.stat-summary-grid.compact {
+  gap: 7px;
+  margin-bottom: 10px;
+}
+
+.stat-card.compact {
+  padding: 9px 11px;
+  border-radius: 12px;
+}
+
+.stat-card.compact .stat-label {
+  font-size: 0.72rem;
+  margin-bottom: 2px;
+}
+
+.stat-card.compact .stat-value {
+  font-size: 1.08rem;
+  line-height: 1.2;
+}
+
+.stat-card.compact .stat-sub-unit {
+  font-size: 11px;
+}
+
 /* Simple Bar Chart */
 .bar-chart {
   display: flex;
@@ -1361,7 +1415,7 @@ button {
   line-height: 1.5;
 }
 
-/* Bottom Navigation (3 Tabs) */
+/* Bottom Navigation (5 Tabs) */
 .bottom-nav {
   flex: none;
   position: fixed;
@@ -1375,7 +1429,7 @@ button {
   background: var(--paper);
   border-top: 1px solid var(--line);
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   z-index: 30;
 }
 
@@ -1386,10 +1440,11 @@ button {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
+  padding: 0 2px;
 }
 
 .nav-item.active {
@@ -1397,8 +1452,8 @@ button {
 }
 
 .nav-item svg {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 
 /* Modals (no backdrop-filter blur to keep Android WebView Korean IME zero-lag) */
@@ -1797,3 +1852,508 @@ button {
 
 .dl-marker.start { background: #16a34a; }
 .dl-marker.end { background: #e5484d; }
+
+/* ==================== Car Log Tab (차계부) ==================== */
+.car-profile-card {
+  margin-bottom: 10px;
+}
+
+.car-profile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.car-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.car-purchase-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.car-odo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.car-odo-val {
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: -0.6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.car-odo-unit {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-left: 3px;
+}
+
+.car-odo-date-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+.car-subtabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+
+.car-subtab-btn {
+  border: none;
+  background: transparent;
+  padding: 8px 4px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.car-subtab-btn.active {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.car-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cons-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cons-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cons-title-btn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.cons-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cons-name {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.cons-pct-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cons-pct-badge.normal { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.cons-pct-badge.soon { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.cons-pct-badge.overdue { background: rgba(239, 68, 68, 0.15); color: #dc2626; }
+
+.cons-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cons-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+
+.cons-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.cons-progress-bar.normal { background: #10b981; }
+.cons-progress-bar.soon { background: #f59e0b; }
+.cons-progress-bar.overdue { background: #ef4444; }
+
+.cons-remain-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.car-month-group {
+  margin-bottom: 14px;
+}
+
+.car-month-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 4px 2px 6px;
+}
+
+.car-month-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.car-month-total {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.car-log-card {
+  width: 100%;
+  text-align: left;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.car-log-card:active {
+  border-color: var(--blue);
+  background: var(--soft);
+}
+
+.car-log-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.car-log-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.car-log-cost {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+.car-log-odo {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.car-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.car-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(45, 127, 249, 0.12);
+  color: var(--blue);
+}
+
+.car-tag.wash {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0284c7;
+}
+
+.car-log-memo {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* ==================== Care Alerts Tab (케어알림) ==================== */
+.care-section {
+  margin-bottom: 16px;
+}
+
+.care-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 800;
+  margin-bottom: 8px;
+}
+
+.care-alert-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.care-alert-card.overdue { border-color: rgba(239, 68, 68, 0.45); }
+.care-alert-card.soon { border-color: rgba(245, 158, 11, 0.45); }
+
+.care-alert-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.care-alert-badge.overdue { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.care-alert-badge.soon { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+
+.care-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.care-chips-row {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  margin-bottom: 8px;
+}
+
+.care-filter-chip {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.care-filter-chip.active {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+.care-select {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.timeline-list {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.timeline-row {
+  padding: 11px 13px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.timeline-row:last-child { border-bottom: none; }
+
+.timeline-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex: none;
+}
+
+.timeline-icon.drive { background: rgba(45, 127, 249, 0.12); }
+.timeline-icon.fuel { background: rgba(16, 185, 129, 0.12); }
+.timeline-icon.maint { background: rgba(245, 158, 11, 0.14); }
+.timeline-icon.wash { background: rgba(14, 165, 233, 0.14); }
+
+/* ==================== Car Cost Stats (나의 차량 유지비) ==================== */
+.car-cost-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.car-cost-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.car-cost-title {
+  font-size: 14px;
+  font-weight: 800;
+  padding: 0 4px;
+}
+
+.car-cost-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.car-cost-pill {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 8px 4px;
+  text-align: center;
+  min-width: 0;
+}
+
+.car-cost-pill.total {
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.car-cost-pill-lbl {
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.car-cost-pill.total .car-cost-pill-lbl,
+.car-cost-pill.total .car-cost-pill-val {
+  color: #059669;
+}
+
+.car-cost-pill-val {
+  font-size: 12px;
+  font-weight: 800;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==================== Form Helpers & Settings Alerts ==================== */
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.fuel-calc-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(45, 127, 249, 0.1);
+  color: var(--blue);
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.settings-alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-alert-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.cal-day-extra-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+}

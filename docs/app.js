@@ -26,16 +26,64 @@
     targetBtAddress: '',
     targetBtName: '',
     osrmEnabled: true,
+    careNotifEnabled: true,
     placeAliases: [] // [{ name, lat, lng }]
   };
 
+  function createDefaultConsumables(baseOdometer = 0, baseDate = toDateKey(new Date())) {
+    return [
+      { id: 'cons_engine_oil', name: '엔진오일·필터', intervalKm: 10000, intervalMonths: 12, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_ac_filter', name: '에어컨 필터', intervalKm: 10000, intervalMonths: 6, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_brake_oil', name: '브레이크 오일', intervalKm: 40000, intervalMonths: 24, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_mission_oil', name: '미션오일', intervalKm: 80000, intervalMonths: 60, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_tire_rotation', name: '타이어 위치교환', intervalKm: 10000, intervalMonths: 12, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_tire_replace', name: '타이어 교체', intervalKm: 50000, intervalMonths: 48, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_battery', name: '배터리', intervalMonths: 36, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_wiper', name: '와이퍼', intervalMonths: 6, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer },
+      { id: 'cons_coolant', name: '냉각수', intervalKm: 40000, intervalMonths: 24, lastReplacedDate: baseDate, lastReplacedOdometer: baseOdometer }
+    ];
+  }
+
   let settings = loadJSON(SETTINGS_KEY, defaultSettings);
-  let store = loadJSON(STORAGE_KEY, { trips: [] });
+  settings.osrmEnabled = true; // 기본값 항상 보정 사용
+  let store = loadJSON(STORAGE_KEY, {
+    trips: [],
+    car: null,
+    consumables: null,
+    fuelLogs: [],
+    maintenanceLogs: [],
+    washLogs: [],
+    customAlerts: []
+  });
+
+  function ensureCarStoreDefaults() {
+    const today = toDateKey(new Date());
+    if (!store.car || typeof store.car !== 'object') {
+      store.car = {
+        name: '내 자동차',
+        purchaseDate: today,
+        odometer: 0,
+        odometerUpdatedDate: today,
+        updatedAt: Date.now()
+      };
+    }
+    if (!Array.isArray(store.consumables)) {
+      store.consumables = createDefaultConsumables(store.car.odometer || 0, store.car.purchaseDate || today);
+    }
+    if (!Array.isArray(store.fuelLogs)) store.fuelLogs = [];
+    if (!Array.isArray(store.maintenanceLogs)) store.maintenanceLogs = [];
+    if (!Array.isArray(store.washLogs)) store.washLogs = [];
+    if (!Array.isArray(store.customAlerts)) store.customAlerts = [];
+  }
+  ensureCarStoreDefaults();
 
   // UI state
   let activeTab = 'today';
   let todayDateKey = toDateKey(new Date());
   let selectedTodayTripId = null;
+
+  let carSubTab = 'consumables'; // 'consumables' | 'fuel' | 'maintenance' | 'wash'
+  let editingCarProfile = false;
 
   let calYear = new Date().getFullYear();
   let calMonth = new Date().getMonth();
@@ -43,8 +91,19 @@
   let calViewMode = 'calendar'; // 'calendar' | 'list'
   let selectedCalTripId = null;
 
-  let statPeriod = 'daily'; // 'daily' | 'weekly' | 'monthly'
-  let statOffset = 0; // 0 = current day/week/month
+  let careFeedFilter = 'all'; // 'all' | 'drive' | 'fuel' | 'maintenance' | 'wash'
+  let careSelectedYear = 'all';
+  let careSelectedMonth = 'all';
+  let careVisibleCount = 10;
+
+  let statPeriod = 'daily'; // 'daily' | 'weekly' | 'monthly' | 'yearly'
+  let statOffset = 0; // 0 = current day/week/month/year
+
+  let carCostPeriod = 'day'; // 'day' | 'month' | 'year'
+  let carCostDayYear = new Date().getFullYear();
+  let carCostDayMonth = new Date().getMonth() + 1;
+  let carCostMonthYear = new Date().getFullYear();
+  let carCostYearEnd = Math.max(new Date().getFullYear(), 2026);
 
   // Live tracking state (native or browser fallback)
   let liveState = {
@@ -1386,7 +1445,7 @@
         <div class="card empty-state">
           <div class="empty-state-icon">🚗</div>
           <div class="empty-state-title">이 날짜의 주행기록이 없습니다</div>
-          <div class="empty-state-desc">차량 블루투스를 연결하거나 상단의 [수동 주행 시작]으로 기록을 남겨보세요.<br/>설정에서 테스트 샘플 데이터도 불러올 수 있습니다.</div>
+          <div class="empty-state-desc">차량 블루투스를 연결하거나 상단의 [수동 주행 시작]으로 기록을 남겨보세요.</div>
         </div>
       `;
       return;
@@ -1464,6 +1523,33 @@
     return '';
   }
 
+  function collectCalendarIndicesByDate() {
+    const map = {};
+    const addTag = (dateKey, type, label) => {
+      if (!dateKey) return;
+      if (!map[dateKey]) map[dateKey] = new Map();
+      if (!map[dateKey].has(type)) map[dateKey].set(type, label);
+    };
+    (store.fuelLogs || []).forEach((f) => addTag(f.date, 'fuel', '주유'));
+    (store.maintenanceLogs || []).forEach((m) => addTag(m.date, 'maint', '정비'));
+    (store.washLogs || []).forEach((w) => addTag(w.date, 'wash', '세차'));
+    (store.consumables || []).forEach((c) => {
+      if (c.lastReplacedDate) addTag(c.lastReplacedDate, 'cons', '소모품');
+    });
+    (store.customAlerts || []).forEach((a) => {
+      if (a.date) addTag(a.date, 'alert', '알림');
+    });
+    return map;
+  }
+
+  function renderCalendarIndicesHtml(tagMap) {
+    if (!tagMap || tagMap.size === 0) return '';
+    const entries = Array.from(tagMap.entries()).slice(0, 3);
+    return `<div class="cal-indices-mini">${entries
+      .map(([type, label]) => `<span class="cal-index-tag ${type}">${label}</span>`)
+      .join('')}</div>`;
+  }
+
   function renderCalendarMonthGrid() {
     document.getElementById('calMonthLabel').textContent = `${calYear}년 ${calMonth + 1}월`;
 
@@ -1474,6 +1560,7 @@
       byDate[t.date].count++;
       byDate[t.date].km += Number(t.distanceKm || 0);
     });
+    const idxByDate = collectCalendarIndicesByDate();
 
     const firstDay = new Date(calYear, calMonth, 1);
     const startWeekday = firstDay.getDay();
@@ -1500,13 +1587,15 @@
     const gridEl = document.getElementById('calGrid');
     gridEl.innerHTML = cells.map((c) => {
       const info = byDate[c.dateKey];
+      const tagMap = idxByDate[c.dateKey];
+      const hasAny = Boolean(info || (tagMap && tagMap.size > 0));
       const isFuture = c.dateKey > todayStr;
       const cls = [
         'cal-cell',
         c.other ? 'other-month' : '',
-        isFuture ? 'future-day' : '',
+        isFuture && !tagMap?.has('alert') ? 'future-day' : '',
         c.dateKey === todayStr ? 'today' : '',
-        info ? 'has-drive' : '',
+        hasAny ? 'has-drive' : '',
         c.dateKey === calSelectedDate ? 'selected' : ''
       ].filter(Boolean).join(' ');
 
@@ -1514,20 +1603,21 @@
       const dotsHtml = info
         ? `<div class="cal-dots">${'<span class="cal-dot"></span>'.repeat(Math.min(3, info.count))}</div>
            <div class="cal-km-mini">${kmText}</div>`
-        : '<div class="cal-dots"></div><div class="cal-km-placeholder"></div>';
+        : '<div class="cal-dots"></div>';
+      const indicesHtml = renderCalendarIndicesHtml(tagMap);
 
       const dayColorCls = getCalDayColorClass(c.dateKey);
       return `
-        <button type="button" class="${cls}" data-cal-date="${c.dateKey}" ${isFuture ? 'disabled' : ''}>
+        <button type="button" class="${cls}" data-cal-date="${c.dateKey}" ${isFuture && !tagMap?.has('alert') ? 'disabled' : ''}>
           <span class="cal-day-num ${dayColorCls}">${c.dayNum}</span>
           ${dotsHtml}
+          ${indicesHtml}
         </button>
       `;
     }).join('');
 
     gridEl.querySelectorAll('[data-cal-date]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (btn.dataset.calDate > toDateKey(new Date())) return;
         calSelectedDate = btn.dataset.calDate;
         const dt = parseDateKey(calSelectedDate);
         calYear = dt.getFullYear();
@@ -1541,27 +1631,101 @@
 
   function renderCalendarSelectedDayList() {
     const dayTrips = sortTripsDesc(store.trips.filter((t) => t.date === calSelectedDate));
+    const dayFuels = (store.fuelLogs || []).filter((f) => f.date === calSelectedDate);
+    const dayMaints = (store.maintenanceLogs || []).filter((m) => m.date === calSelectedDate);
+    const dayWashes = (store.washLogs || []).filter((w) => w.date === calSelectedDate);
+    const dayCons = (store.consumables || []).filter((c) => c.lastReplacedDate === calSelectedDate);
+    const dayAlerts = (store.customAlerts || []).filter((a) => a.date === calSelectedDate);
+
     document.getElementById('calSelectedDateTitle').textContent = formatKoreanDate(calSelectedDate);
     const totalKm = dayTrips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
-    document.getElementById('calSelectedDateSummary').textContent = dayTrips.length
-      ? `${dayTrips.length}회 · 총 ${totalKm.toFixed(1)} km`
+    const summaryParts = [];
+    if (dayTrips.length) summaryParts.push(`주행 ${dayTrips.length}회 (${totalKm.toFixed(1)} km)`);
+    if (dayFuels.length) summaryParts.push(`주유 ${dayFuels.length}`);
+    if (dayMaints.length) summaryParts.push(`정비 ${dayMaints.length}`);
+    if (dayWashes.length) summaryParts.push(`세차 ${dayWashes.length}`);
+    if (dayCons.length) summaryParts.push(`소모품 ${dayCons.length}`);
+    if (dayAlerts.length) summaryParts.push(`알림 ${dayAlerts.length}`);
+
+    document.getElementById('calSelectedDateSummary').textContent = summaryParts.length
+      ? summaryParts.join(' · ')
       : '기록 없음';
 
     const listEl = document.getElementById('calDayTripList');
-    if (!dayTrips.length) {
-      listEl.innerHTML = `<div class="card empty-state" style="padding:18px;"><div class="empty-state-desc">선택한 날짜에 주행기록이 없습니다.</div></div>`;
+    const extraItems = [];
+    dayFuels.forEach((f) => {
+      extraItems.push(`
+        <div class="car-log-card" style="cursor:default;">
+          <div class="car-log-top">
+            <div><div class="car-log-sub">⛽ 주유 · ${escapeHtml(f.stationName || '주유소')}</div><div class="car-log-cost">${formatKRW(f.totalCost)}</div></div>
+            <span class="car-log-odo">${formatNumber(f.odometer)} km</span>
+          </div>
+          ${f.memo ? `<div class="car-log-memo">${escapeHtml(f.memo)}</div>` : ''}
+        </div>
+      `);
+    });
+    dayMaints.forEach((m) => {
+      extraItems.push(`
+        <div class="car-log-card" style="cursor:default;">
+          <div class="car-log-top">
+            <div><div class="car-log-sub">🔧 정비 · ${escapeHtml(m.shopName || '정비소')}</div><div class="car-log-cost">${formatKRW(m.totalCost)}</div></div>
+            <span class="car-log-odo">${formatNumber(m.odometer)} km</span>
+          </div>
+          <div class="car-tag-list">${(m.items || []).map((it) => `<span class="car-tag">${escapeHtml(it)}</span>`).join('')}</div>
+          ${m.memo ? `<div class="car-log-memo">${escapeHtml(m.memo)}</div>` : ''}
+        </div>
+      `);
+    });
+    dayWashes.forEach((w) => {
+      extraItems.push(`
+        <div class="car-log-card" style="cursor:default;">
+          <div class="car-log-top">
+            <div><div class="car-log-sub">🫧 세차 · ${escapeHtml(w.shopName || '세차장')}</div><div class="car-log-cost">${formatKRW(w.totalCost)}</div></div>
+            <span class="car-log-odo">${formatNumber(w.odometer)} km</span>
+          </div>
+          <div class="car-tag-list">${(w.items || []).map((it) => `<span class="car-tag wash">${escapeHtml(it)}</span>`).join('')}</div>
+          ${w.memo ? `<div class="car-log-memo">${escapeHtml(w.memo)}</div>` : ''}
+        </div>
+      `);
+    });
+    dayCons.forEach((c) => {
+      extraItems.push(`
+        <div class="car-log-card" style="cursor:default;">
+          <div class="car-log-sub">🔩 소모품 교체 · <strong>${escapeHtml(c.name)}</strong> (${formatNumber(c.lastReplacedOdometer)} km)</div>
+        </div>
+      `);
+    });
+    dayAlerts.forEach((a) => {
+      extraItems.push(`
+        <div class="car-log-card" style="cursor:default;">
+          <div class="car-log-sub">🔔 케어 알림 · <strong>${escapeHtml(a.title)}</strong>${a.memo ? ` — ${escapeHtml(a.memo)}` : ''}</div>
+        </div>
+      `);
+    });
+
+    if (!dayTrips.length && !extraItems.length) {
+      listEl.innerHTML = `<div class="card empty-state" style="padding:18px;"><div class="empty-state-desc">선택한 날짜에 기록이 없습니다.</div></div>`;
       return;
     }
 
-    if (!selectedCalTripId || !dayTrips.some((t) => t.id === selectedCalTripId)) {
-      selectedCalTripId = dayTrips[0].id;
+    let html = '';
+    if (dayTrips.length) {
+      if (!selectedCalTripId || !dayTrips.some((t) => t.id === selectedCalTripId)) {
+        selectedCalTripId = dayTrips[0].id;
+      }
+      html += dayTrips.map((t) => buildTripCardHtml(t, t.id === selectedCalTripId, 'calendar')).join('');
+    }
+    if (extraItems.length) {
+      html += `<div class="cal-day-extra-list">${extraItems.join('')}</div>`;
     }
 
-    listEl.innerHTML = dayTrips.map((t) => buildTripCardHtml(t, t.id === selectedCalTripId, 'calendar')).join('');
-    bindTripListEvents(listEl, (id) => {
-      selectedCalTripId = id;
-      renderCalendarTab();
-    });
+    listEl.innerHTML = html;
+    if (dayTrips.length) {
+      bindTripListEvents(listEl, (id) => {
+        selectedCalTripId = id;
+        renderCalendarTab();
+      });
+    }
   }
 
   function buildCompactAgendaItemHtml(t) {
@@ -1758,6 +1922,7 @@
     // ★ Core Feature: Cumulative overlapping routes map!
     renderCumulativeRoutesOnMap(periodTrips);
     renderStatBarChart(range, periodTrips);
+    renderCarCostStats();
   }
 
   function renderStatBarChart(range, periodTrips) {
@@ -1824,7 +1989,9 @@
 
   function renderAll() {
     renderTodayTab();
+    renderCarTab();
     renderCalendarTab();
+    renderCareTab();
     renderStatsTab();
     updateLiveBannerUI();
     refreshTripDetailModalIfOpen();
@@ -2116,12 +2283,14 @@
   // ==================== Settings Modal Logic (BT / Permissions / Backup / GPX) ====================
   async function openSettingsModal() {
     document.getElementById('chkAutoBtTracking').checked = settings.autoBtTracking;
-    document.getElementById('chkOsrmEnabled').checked = settings.osrmEnabled;
+    const careChk = document.getElementById('chkCareNotifEnabled');
+    if (careChk) careChk.checked = settings.careNotifEnabled !== false;
     document.getElementById('settingsSelectedBt').textContent = settings.targetBtAddress
       ? `${settings.targetBtName} (${settings.targetBtAddress})`
       : '미지정';
     document.getElementById('btDeviceList').classList.add('hidden');
     document.getElementById('btnLoadPairedBt').textContent = '페어링 목록';
+    renderSettingsCustomAlerts();
     applyTheme();
     applyFontScale();
     document.getElementById('settingsModal').classList.remove('hidden');
@@ -2278,128 +2447,6 @@
     reader.readAsText(file);
   }
 
-  // Demo sample data generator (Seoul Gangnam -> Pangyo / Yeouido / Olympic Park)
-  async function loadDemoSampleTrips() {
-    const today = new Date();
-    const d0 = toDateKey(today);
-    const d1 = toDateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1));
-    const d2 = toDateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 2));
-
-    const commuteRoute = [
-      [37.4979, 127.0276], [37.4952, 127.0315], [37.4910, 127.0355],
-      [37.4848, 127.0398], [37.4765, 127.0432], [37.4650, 127.0465],
-      [37.4512, 127.0548], [37.4368, 127.0680], [37.4215, 127.0842],
-      [37.4085, 127.0985], [37.3948, 127.1112]
-    ];
-    const cafeRoute = [
-      [37.4979, 127.0276], [37.5025, 127.0250], [37.5082, 127.0218],
-      [37.5145, 127.0195], [37.5210, 127.0235], [37.5262, 127.0285]
-    ];
-
-    const samples = [
-      {
-        id: 'demo-trip-1',
-        date: d0,
-        startTime: `${d0}T08:15:00`,
-        endTime: `${d0}T08:48:00`,
-        durationSec: 1980,
-        distanceKm: 15.8,
-        avgSpeedKmh: 28.7,
-        maxSpeedKmh: 84.2,
-        source: 'bluetooth',
-        btDeviceName: '내 차량 (Genesis)',
-        originAddress: '서울특별시 강남구 테헤란로 152',
-        destinationAddress: '경기도 성남시 분당구 판교역로 235',
-        originName: '집',
-        destinationName: '회사',
-        points: commuteRoute,
-        osrmMatched: false
-      },
-      {
-        id: 'demo-trip-2',
-        date: d0,
-        startTime: `${d0}T18:20:00`,
-        endTime: `${d0}T18:59:00`,
-        durationSec: 2340,
-        distanceKm: 16.1,
-        avgSpeedKmh: 24.8,
-        maxSpeedKmh: 78.5,
-        source: 'bluetooth',
-        btDeviceName: '내 차량 (Genesis)',
-        originAddress: '경기도 성남시 분당구 판교역로 235',
-        destinationAddress: '서울특별시 강남구 테헤란로 152',
-        originName: '회사',
-        destinationName: '집',
-        points: commuteRoute.slice().reverse(),
-        osrmMatched: false
-      },
-      {
-        id: 'demo-trip-3',
-        date: d0,
-        startTime: `${d0}T20:10:00`,
-        endTime: `${d0}T20:26:00`,
-        durationSec: 960,
-        distanceKm: 4.3,
-        avgSpeedKmh: 16.1,
-        maxSpeedKmh: 52.0,
-        source: 'bluetooth',
-        btDeviceName: '내 차량 (Genesis)',
-        originAddress: '서울특별시 강남구 테헤란로 152',
-        destinationAddress: '서울특별시 강남구 압구정로 165',
-        originName: '집',
-        destinationName: '단골 카페',
-        points: cafeRoute,
-        osrmMatched: false
-      },
-      {
-        id: 'demo-trip-4',
-        date: d1,
-        startTime: `${d1}T08:22:00`,
-        endTime: `${d1}T08:53:00`,
-        durationSec: 1860,
-        distanceKm: 15.6,
-        avgSpeedKmh: 30.2,
-        maxSpeedKmh: 88.0,
-        source: 'bluetooth',
-        btDeviceName: '내 차량 (Genesis)',
-        originAddress: '서울특별시 강남구 테헤란로 152',
-        destinationAddress: '경기도 성남시 분당구 판교역로 235',
-        originName: '집',
-        destinationName: '회사',
-        points: commuteRoute,
-        osrmMatched: false
-      },
-      {
-        id: 'demo-trip-5',
-        date: d2,
-        startTime: `${d2}T18:30:00`,
-        endTime: `${d2}T19:05:00`,
-        durationSec: 2100,
-        distanceKm: 15.9,
-        avgSpeedKmh: 27.3,
-        maxSpeedKmh: 81.4,
-        source: 'bluetooth',
-        btDeviceName: '내 차량 (Genesis)',
-        originAddress: '경기도 성남시 분당구 판교역로 235',
-        destinationAddress: '서울특별시 강남구 테헤란로 152',
-        originName: '회사',
-        destinationName: '집',
-        points: commuteRoute.slice().reverse(),
-        osrmMatched: false
-      }
-    ];
-
-    const map = new Map(store.trips.map((t) => [t.id, t]));
-    samples.forEach((s) => map.set(s.id, s));
-    store.trips = sortTripsDesc(Array.from(map.values()));
-    todayDateKey = d0;
-    selectedTodayTripId = 'demo-trip-3';
-    saveStore();
-    document.getElementById('settingsModal').classList.add('hidden');
-    renderAll();
-    showToast('샘플 주행기록 5건을 불러왔습니다. 통계 탭에서 누적 중첩 지도를 확인해보세요!');
-  }
-
   // ==================== Firebase Real-Time Sync (harutodo-bf5c7) ====================
   let fbApp = null;
   let fbAuth = null;
@@ -2412,6 +2459,7 @@
   let fbUnsubs = [];
   let fbSyncedTrips = new Map();
   let fbSyncedMetaJson = '';
+  let fbSyncedCarJson = '';
   let fbPendingDeleted = new Set(loadJSON(FB_DELETED_KEY, []));
 
   function saveFbPendingDeleted() {
@@ -2424,7 +2472,6 @@
 
   function updateFirebaseUI(statusText = '') {
     const dot = document.getElementById('fbStatusDot');
-    const sub = document.getElementById('syncStatusText');
     const authForm = document.getElementById('fbAuthForm');
     const loggedIn = document.getElementById('fbLoggedInView');
     const emailEl = document.getElementById('fbUserEmailText');
@@ -2432,7 +2479,6 @@
 
     const connected = Boolean(fbUser);
     if (dot) dot.className = `fb-dot ${connected ? 'online' : ''}`;
-    if (sub) sub.textContent = statusText || (connected ? `클라우드 동기화됨 · ${fbUser.email}` : '로컬 저장 모드 (클라우드 미연결)');
     if (authForm && loggedIn) {
       authForm.classList.toggle('hidden', connected);
       loggedIn.classList.toggle('hidden', !connected);
@@ -2481,13 +2527,29 @@
         autoBtTracking: settings.autoBtTracking,
         targetBtAddress: settings.targetBtAddress,
         targetBtName: settings.targetBtName,
-        osrmEnabled: settings.osrmEnabled,
+        osrmEnabled: true,
+        careNotifEnabled: settings.careNotifEnabled !== false,
         placeAliases: settings.placeAliases || []
       };
       const metaJson = JSON.stringify(metaObj);
       if (metaJson !== fbSyncedMetaJson) {
         ops.push({ type: 'set', ref: metaRef, data: { payload: metaJson, updatedAt: nowIso } });
         fbSyncedMetaJson = metaJson;
+      }
+
+      const carRef = uRef.collection('drivelog_car').doc('state');
+      const carObj = {
+        car: store.car,
+        consumables: store.consumables || [],
+        fuelLogs: store.fuelLogs || [],
+        maintenanceLogs: store.maintenanceLogs || [],
+        washLogs: store.washLogs || [],
+        customAlerts: store.customAlerts || []
+      };
+      const carJson = JSON.stringify(carObj);
+      if (carJson !== fbSyncedCarJson) {
+        ops.push({ type: 'set', ref: carRef, data: { payload: carJson, updatedAt: nowIso } });
+        fbSyncedCarJson = carJson;
       }
 
       if (ops.length) {
@@ -2569,7 +2631,7 @@
       fbApplyingRemote = true;
       try {
         const obj = JSON.parse(payload);
-        settings = Object.assign(settings, obj);
+        settings = Object.assign(settings, obj, { osrmEnabled: true });
         fbSyncedMetaJson = payload;
         saveSettings(true);
         applyTheme();
@@ -2579,7 +2641,59 @@
       }
     });
 
-    fbUnsubs.push(unsubTrips, unsubMeta);
+    // 3. Dedicated drivelog_car listener (with 1-time migration from mylog/state if empty)
+    let checkedMyLogMigration = false;
+    const unsubCar = uRef.collection('drivelog_car').doc('state').onSnapshot(async (doc) => {
+      if (!doc.exists) {
+        if (!checkedMyLogMigration) {
+          checkedMyLogMigration = true;
+          try {
+            const mylogSnap = await uRef.collection('mylog').doc('state').get();
+            if (mylogSnap.exists) {
+              const md = mylogSnap.data();
+              const hasRemoteCarData = (Array.isArray(md?.fuelLogs) && md.fuelLogs.length > 0)
+                || (Array.isArray(md?.maintenanceLogs) && md.maintenanceLogs.length > 0)
+                || (md?.car && md.car.odometer > 0);
+              const hasLocalCarData = (store.fuelLogs?.length > 0) || (store.maintenanceLogs?.length > 0) || (store.car?.odometer > 0);
+              if (hasRemoteCarData && !hasLocalCarData) {
+                fbApplyingRemote = true;
+                if (md.car) store.car = md.car;
+                if (Array.isArray(md.consumables) && md.consumables.length) store.consumables = md.consumables;
+                if (Array.isArray(md.fuelLogs)) store.fuelLogs = md.fuelLogs;
+                if (Array.isArray(md.maintenanceLogs)) store.maintenanceLogs = md.maintenanceLogs;
+                ensureCarStoreDefaults();
+                saveStore(true);
+                fbApplyingRemote = false;
+                renderAll();
+                pushDiffToFirebase();
+                showToast('기존 MyLog 차계부 데이터를 드라이브로그로 가져왔습니다.');
+              }
+            }
+          } catch {}
+        }
+        return;
+      }
+      const payload = doc.data()?.payload;
+      if (!payload || payload === fbSyncedCarJson) return;
+      fbApplyingRemote = true;
+      try {
+        const obj = JSON.parse(payload);
+        if (obj.car) store.car = obj.car;
+        if (Array.isArray(obj.consumables)) store.consumables = obj.consumables;
+        if (Array.isArray(obj.fuelLogs)) store.fuelLogs = obj.fuelLogs;
+        if (Array.isArray(obj.maintenanceLogs)) store.maintenanceLogs = obj.maintenanceLogs;
+        if (Array.isArray(obj.washLogs)) store.washLogs = obj.washLogs;
+        if (Array.isArray(obj.customAlerts)) store.customAlerts = obj.customAlerts;
+        ensureCarStoreDefaults();
+        fbSyncedCarJson = payload;
+        saveStore(true);
+        renderAll();
+      } catch {} finally {
+        fbApplyingRemote = false;
+      }
+    });
+
+    fbUnsubs.push(unsubTrips, unsubMeta, unsubCar);
   }
 
   async function syncFirebaseCredentialsToNative(user) {
@@ -2755,6 +2869,7 @@
       byDate[t.date].count++;
       byDate[t.date].km += Number(t.distanceKm || 0);
     });
+    const idxByDate = collectCalendarIndicesByDate();
     const firstDay = new Date(y, m, 1);
     const startWeekday = firstDay.getDay();
     const daysInMonth = new Date(y, m + 1, 0).getDate();
@@ -2775,21 +2890,24 @@
     const peekSelectedDate = getTargetDateForMonth(y, m, calSelectedDate);
     const gridHtml = cells.map((c) => {
       const info = byDate[c.dateKey];
+      const tagMap = idxByDate[c.dateKey];
+      const hasAny = Boolean(info || (tagMap && tagMap.size > 0));
       const isFuture = c.dateKey > todayStr;
       const cls = [
         'cal-cell',
         c.other ? 'other-month' : '',
-        isFuture ? 'future-day' : '',
+        isFuture && !tagMap?.has('alert') ? 'future-day' : '',
         c.dateKey === todayStr ? 'today' : '',
-        info ? 'has-drive' : '',
+        hasAny ? 'has-drive' : '',
         c.dateKey === peekSelectedDate ? 'selected' : ''
       ].filter(Boolean).join(' ');
       const kmText = info ? formatCalKm(info.km) : '';
       const dotsHtml = info
         ? `<div class="cal-dots">${'<span class="cal-dot"></span>'.repeat(Math.min(3, info.count))}</div><div class="cal-km-mini">${kmText}</div>`
-        : '<div class="cal-dots"></div><div class="cal-km-placeholder"></div>';
+        : '<div class="cal-dots"></div>';
+      const indicesHtml = renderCalendarIndicesHtml(tagMap);
       const dayColorCls = getCalDayColorClass(c.dateKey);
-      return `<div class="${cls}"><span class="cal-day-num ${dayColorCls}">${c.dayNum}</span>${dotsHtml}</div>`;
+      return `<div class="${cls}"><span class="cal-day-num ${dayColorCls}">${c.dayNum}</span>${dotsHtml}${indicesHtml}</div>`;
     }).join('');
 
     const peekDayTrips = sortTripsDesc(store.trips.filter((t) => t.date === peekSelectedDate));
@@ -3003,7 +3121,7 @@
 
   // ==================== Event Wiring ====================
   function bindEvents() {
-    // Bottom 3-tab navigation (re-tapping active tab resets to Today!)
+    // Bottom 5-tab navigation (re-tapping active tab resets to Today!)
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         const targetTab = btn.dataset.tab;
@@ -3015,7 +3133,9 @@
         document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === activeTab));
         document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${activeTab}`));
         if (activeTab === 'today') { renderTodayTab(); relayoutMapSlot('today'); }
+        if (activeTab === 'car') { renderCarTab(); }
         if (activeTab === 'calendar') { renderCalendarTab(); relayoutMapSlot('calendar'); }
+        if (activeTab === 'care') { renderCareTab(); }
         if (activeTab === 'stats') { renderStatsTab(); relayoutMapSlot('stats'); }
       });
     });
@@ -3183,9 +3303,13 @@
       if (np) await np.setAutoTrackingEnabled({ enabled: settings.autoBtTracking });
       renderTodayTab();
     });
-    document.getElementById('chkOsrmEnabled').addEventListener('change', (e) => {
-      settings.osrmEnabled = e.target.checked;
+    document.getElementById('chkCareNotifEnabled')?.addEventListener('change', (e) => {
+      settings.careNotifEnabled = e.target.checked;
       saveSettings();
+      showToast(settings.careNotifEnabled ? '소모품·케어 알림을 켰습니다.' : '소모품·케어 알림을 껐습니다.');
+    });
+    document.getElementById('btnSettingsAddAlert')?.addEventListener('click', () => {
+      openCustomAlertModal(null);
     });
     document.getElementById('btnLoadPairedBt').addEventListener('click', () => loadPairedBluetoothList(false));
     document.getElementById('btnRefreshPerms').addEventListener('click', refreshPermissionsUI);
@@ -3261,7 +3385,9 @@
       if (e.target.files?.[0]) importGpxFile(e.target.files[0]);
       e.target.value = '';
     });
-    document.getElementById('btnLoadDemo').addEventListener('click', loadDemoSampleTrips);
+
+    // Car Log, Care Alerts & Car Cost Stats bindings
+    bindCarAndCareEvents();
 
     // Place alias edit modal
     document.querySelectorAll('.alias-chip').forEach((chip) => {
@@ -3320,6 +3446,1180 @@
     window.addEventListener('online', () => {
       enrichMissingTripAddresses();
       pushDiffToFirebase();
+    });
+  }
+
+  // ==================== CAR LOG, CARE ALERTS & CAR COST STATS ====================
+  function carUid(prefix = 'car') {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function formatKRW(amount) {
+    return `₩${Math.round(Number(amount || 0)).toLocaleString('ko-KR')}`;
+  }
+
+  function formatNumber(n) {
+    return Math.round(Number(n || 0)).toLocaleString('ko-KR');
+  }
+
+  function formatDotDate(iso) {
+    if (!iso) return '-';
+    return String(iso).slice(0, 10).replace(/-/g, '.');
+  }
+
+  function daysBetweenISO(startISO, endISO) {
+    if (!startISO || !endISO) return 0;
+    const s = parseDateKey(String(startISO).slice(0, 10));
+    const e = parseDateKey(String(endISO).slice(0, 10));
+    return Math.floor((e.getTime() - s.getTime()) / 86400000);
+  }
+
+  function addMonthsToISO(iso, months) {
+    const dt = parseDateKey(String(iso || toDateKey(new Date())).slice(0, 10));
+    dt.setMonth(dt.getMonth() + Number(months || 0));
+    return toDateKey(dt);
+  }
+
+  function getConsumableStatus(c, currentOdometer) {
+    let distanceRatio = null;
+    let remainingKm = null;
+    if (c.intervalKm && c.intervalKm > 0) {
+      const driven = Math.max(0, Number(currentOdometer || 0) - Number(c.lastReplacedOdometer || 0));
+      distanceRatio = driven / c.intervalKm;
+      remainingKm = c.intervalKm - driven;
+    }
+
+    let timeRatio = null;
+    let remainingDays = null;
+    if (c.intervalMonths && c.intervalMonths > 0 && c.lastReplacedDate) {
+      const totalDays = Math.round(c.intervalMonths * 30.4375);
+      const elapsedDays = Math.max(0, daysBetweenISO(c.lastReplacedDate, toDateKey(new Date())));
+      timeRatio = elapsedDays / totalDays;
+      remainingDays = totalDays - elapsedDays;
+    }
+
+    let ratio = 0;
+    if (distanceRatio !== null && timeRatio !== null) {
+      ratio = Math.max(distanceRatio, timeRatio);
+    } else if (distanceRatio !== null) {
+      ratio = distanceRatio;
+    } else if (timeRatio !== null) {
+      ratio = timeRatio;
+    }
+
+    const percent = Math.round(ratio * 100);
+    const severity = ratio >= 1 ? 'overdue' : ratio >= 0.85 ? 'soon' : 'normal';
+    return { ratio, percent, remainingKm, remainingDays, severity };
+  }
+
+  function updateCarOdometerIfHigher(odo) {
+    const n = Math.max(0, Number(odo || 0));
+    if (n > (store.car.odometer || 0)) {
+      store.car.odometer = n;
+      store.car.odometerUpdatedDate = toDateKey(new Date());
+      store.car.updatedAt = Date.now();
+    }
+  }
+
+  function replaceConsumableNow(consId) {
+    const today = toDateKey(new Date());
+    const idx = (store.consumables || []).findIndex((c) => c.id === consId);
+    if (idx === -1) return;
+    store.consumables[idx] = {
+      ...store.consumables[idx],
+      lastReplacedDate: today,
+      lastReplacedOdometer: store.car.odometer || 0
+    };
+    saveStore();
+    renderAll();
+    showToast(`'${store.consumables[idx].name}' 교체 완료로 등록했습니다.`);
+  }
+
+  function renderCarProfileCard() {
+    const el = document.getElementById('carProfileCard');
+    if (!el) return;
+    const car = store.car;
+    const today = toDateKey(new Date());
+
+    if (editingCarProfile) {
+      el.innerHTML = `
+        <form id="carProfileEditForm" class="modal-form" style="margin:0;">
+          <div class="form-grid-2">
+            <label>차량명<input type="text" id="carNameInput" value="${escapeHtml(car.name || '내 자동차')}" maxlength="30" /></label>
+            <label>차량 구입일<input type="date" id="carPurchaseDateInput" value="${escapeHtml(car.purchaseDate || today)}" /></label>
+          </div>
+          <div class="form-grid-2">
+            <label>현재 누적 주행거리 (km)<input type="number" id="carOdoInput" inputmode="numeric" min="0" value="${Number(car.odometer || 0)}" /></label>
+            <label>주행거리 기준일<input type="date" id="carOdoDateInput" value="${escapeHtml(car.odometerUpdatedDate || today)}" /></label>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-weight:600;margin-bottom:10px;">
+            <input type="checkbox" id="chkSyncUnreplacedCons" checked />
+            <span>교체 이력 없는 소모품 기준일도 차량 구입일로 맞추기</span>
+          </label>
+          <div class="btn-row" style="justify-content:flex-end;">
+            <button type="button" id="btnCancelCarProfile" class="btn-soft btn-sm">취소</button>
+            <button type="submit" class="btn-primary btn-sm">저장</button>
+          </div>
+        </form>
+      `;
+      document.getElementById('btnCancelCarProfile').addEventListener('click', () => {
+        editingCarProfile = false;
+        renderCarProfileCard();
+      });
+      document.getElementById('carProfileEditForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const prevPurchase = store.car.purchaseDate;
+        const newName = document.getElementById('carNameInput').value.trim() || '내 자동차';
+        const newPurchase = document.getElementById('carPurchaseDateInput').value || today;
+        const newOdo = Math.max(0, Number(document.getElementById('carOdoInput').value) || 0);
+        const newOdoDate = document.getElementById('carOdoDateInput').value || today;
+        const syncUnreplaced = document.getElementById('chkSyncUnreplacedCons').checked;
+
+        store.car = {
+          name: newName,
+          purchaseDate: newPurchase,
+          odometer: newOdo,
+          odometerUpdatedDate: newOdoDate,
+          updatedAt: Date.now()
+        };
+        if (syncUnreplaced && newPurchase) {
+          store.consumables = (store.consumables || []).map((c) => {
+            if (!c.lastReplacedDate || c.lastReplacedDate === prevPurchase || c.lastReplacedOdometer === 0) {
+              return { ...c, lastReplacedDate: newPurchase };
+            }
+            return c;
+          });
+        }
+        editingCarProfile = false;
+        saveStore();
+        renderAll();
+        showToast('차량 정보를 저장했습니다.');
+      });
+      return;
+    }
+
+    const dPlus = car.purchaseDate ? Math.max(1, daysBetweenISO(car.purchaseDate, today) + 1) : null;
+    const odoDate = car.odometerUpdatedDate || toDateKey(new Date(car.updatedAt || Date.now()));
+    el.innerHTML = `
+      <div class="car-profile-top">
+        <div class="car-name-line">
+          <span>🚗 ${escapeHtml(car.name || '내 자동차')}</span>
+          ${car.purchaseDate ? `<span class="car-purchase-meta">· 구입 ${formatDotDate(car.purchaseDate)} (D+${dPlus.toLocaleString('ko-KR')})</span>` : ''}
+        </div>
+      </div>
+      <div class="car-odo-row">
+        <div>
+          <span class="car-odo-val">${formatNumber(car.odometer)}</span><span class="car-odo-unit">km</span>
+          <span class="car-odo-date-badge">${formatDotDate(odoDate)} 기준</span>
+        </div>
+        <button type="button" id="btnEditCarProfile" class="btn-soft btn-sm">✏️ 정보 수정</button>
+      </div>
+    `;
+    document.getElementById('btnEditCarProfile').addEventListener('click', () => {
+      editingCarProfile = true;
+      renderCarProfileCard();
+    });
+  }
+
+  function groupCarLogsByMonth(logs) {
+    const map = new Map();
+    logs.forEach((log) => {
+      const ym = String(log.date || '').slice(0, 7) || '미지정';
+      if (!map.has(ym)) map.set(ym, []);
+      map.get(ym).push(log);
+    });
+    return Array.from(map.entries()).map(([ym, list]) => {
+      const [y, m] = ym.split('-');
+      const label = y && m ? `${y}년 ${Number(m)}월` : ym;
+      const total = list.reduce((s, x) => s + Number(x.totalCost || 0), 0);
+      return { ym, label, total, logs: list };
+    });
+  }
+
+  function renderCarTab() {
+    renderCarProfileCard();
+    document.querySelectorAll('.car-subtab-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.carSub === carSubTab);
+    });
+    const addBtn = document.getElementById('btnCarAddAction');
+    if (addBtn) {
+      const labels = {
+        consumables: '+ 소모품 추가',
+        fuel: '+ 주유 기록',
+        maintenance: '+ 정비 등록',
+        wash: '+ 세차 등록'
+      };
+      addBtn.textContent = labels[carSubTab] || '+ 추가';
+    }
+
+    const contentEl = document.getElementById('carSubContent');
+    if (!contentEl) return;
+
+    if (carSubTab === 'consumables') {
+      const sorted = [...(store.consumables || [])]
+        .map((c) => ({ c, status: getConsumableStatus(c, store.car.odometer) }))
+        .sort((a, b) => b.status.ratio - a.status.ratio);
+
+      if (!sorted.length) {
+        contentEl.innerHTML = `<div class="card empty-state"><div class="empty-state-title">등록된 소모품이 없습니다</div><div class="empty-state-desc">상단 [+ 소모품 추가] 버튼으로 관리할 소모품을 추가하세요.</div></div>`;
+        return;
+      }
+
+      contentEl.innerHTML = `<div class="car-list">${sorted.map(({ c, status }) => {
+        const barW = Math.min(100, Math.max(2, status.percent));
+        const cycleStr = [
+          c.intervalKm ? `${formatNumber(c.intervalKm)}km` : null,
+          c.intervalMonths ? `${c.intervalMonths}개월` : null
+        ].filter(Boolean).join(' / ');
+        const remKmText = status.remainingKm !== null
+          ? (status.remainingKm >= 0 ? `거리 잔여 ${formatNumber(status.remainingKm)}km` : `거리 ${formatNumber(Math.abs(status.remainingKm))}km 초과`)
+          : '기간 기준 관리';
+        const remDayText = status.remainingDays !== null
+          ? (status.remainingDays >= 0 ? `기간 잔여 ${status.remainingDays}일` : `기간 ${Math.abs(status.remainingDays)}일 초과`)
+          : '';
+        return `
+          <div class="cons-card">
+            <div class="cons-card-top">
+              <button type="button" class="cons-title-btn" data-edit-cons="${escapeHtml(c.id)}">
+                <div class="cons-name-row">
+                  <span class="cons-name">${escapeHtml(c.name)}</span>
+                  <span class="cons-pct-badge ${status.severity}">${status.percent}%</span>
+                </div>
+                <div class="cons-meta">주기: ${cycleStr} · 최근 ${formatDotDate(c.lastReplacedDate)} (${formatNumber(c.lastReplacedOdometer)}km)</div>
+              </button>
+              <button type="button" class="btn-soft btn-sm" data-replace-cons="${escapeHtml(c.id)}">🔄 교체 완료</button>
+            </div>
+            <div class="cons-progress-track"><div class="cons-progress-bar ${status.severity}" style="width:${barW}%"></div></div>
+            <div class="cons-remain-row"><span>${remKmText}</span><span>${remDayText}</span></div>
+          </div>
+        `;
+      }).join('')}</div>`;
+
+      contentEl.querySelectorAll('[data-edit-cons]').forEach((btn) => {
+        btn.addEventListener('click', () => openConsumableModal(btn.dataset.editCons));
+      });
+      contentEl.querySelectorAll('[data-replace-cons]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cons = store.consumables.find((x) => x.id === btn.dataset.replaceCons);
+          if (!cons) return;
+          if (confirm(`'${cons.name}'을(를) 오늘 날짜(${formatDotDate(toDateKey(new Date()))})와 현재 주행거리(${formatNumber(store.car.odometer)}km)로 교체 등록하시겠습니까?`)) {
+            replaceConsumableNow(cons.id);
+          }
+        });
+      });
+      return;
+    }
+
+    if (carSubTab === 'fuel') {
+      const sorted = [...(store.fuelLogs || [])].sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.odometer || 0) - (a.odometer || 0)));
+      if (!sorted.length) {
+        contentEl.innerHTML = `<div class="card empty-state"><div class="empty-state-title">주유 기록이 없습니다</div><div class="empty-state-desc">상단 [+ 주유 기록] 버튼으로 주유 내역을 기록해 보세요.</div></div>`;
+        return;
+      }
+      const groups = groupCarLogsByMonth(sorted);
+      contentEl.innerHTML = groups.map((g) => `
+        <div class="car-month-group">
+          <div class="car-month-header">
+            <span class="car-month-title">${g.label}</span>
+            <span class="car-month-total">월 합계 ${formatKRW(g.total)}</span>
+          </div>
+          <div class="car-list">
+            ${g.logs.map((log) => `
+              <button type="button" class="car-log-card" data-edit-fuel="${escapeHtml(log.id)}">
+                <div class="car-log-top">
+                  <div>
+                    <div class="car-log-sub">${formatDotDate(log.date)} · ${escapeHtml(log.stationName || '주유소')}</div>
+                    <div class="car-log-cost">${formatKRW(log.totalCost)}</div>
+                  </div>
+                  <span class="car-log-odo">${formatNumber(log.odometer)} km</span>
+                </div>
+                ${(log.pricePerLiter > 0 || log.memo) ? `
+                  <div class="cons-remain-row">
+                    <span>${log.pricePerLiter > 0 && log.liters > 0 ? `${Number(log.liters).toFixed(2)}L (${formatKRW(log.pricePerLiter)}/L)` : ''}</span>
+                    <span>${escapeHtml(log.memo || '')}</span>
+                  </div>
+                ` : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `).join('');
+
+      contentEl.querySelectorAll('[data-edit-fuel]').forEach((btn) => {
+        btn.addEventListener('click', () => openFuelModal(btn.dataset.editFuel));
+      });
+      return;
+    }
+
+    if (carSubTab === 'maintenance') {
+      const sorted = [...(store.maintenanceLogs || [])].sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
+      if (!sorted.length) {
+        contentEl.innerHTML = `<div class="card empty-state"><div class="empty-state-title">정비 이력이 없습니다</div><div class="empty-state-desc">상단 [+ 정비 등록] 버튼으로 정비소 방문 이력을 남겨보세요.</div></div>`;
+        return;
+      }
+      const groups = groupCarLogsByMonth(sorted);
+      contentEl.innerHTML = groups.map((g) => `
+        <div class="car-month-group">
+          <div class="car-month-header">
+            <span class="car-month-title">${g.label}</span>
+            <span class="car-month-total">월 합계 ${formatKRW(g.total)}</span>
+          </div>
+          <div class="car-list">
+            ${g.logs.map((log) => `
+              <button type="button" class="car-log-card" data-edit-maint="${escapeHtml(log.id)}">
+                <div class="car-log-top">
+                  <div>
+                    <div class="car-log-sub">${formatDotDate(log.date)} · ${escapeHtml(log.shopName || '정비소')}</div>
+                    <div class="car-log-cost">${formatKRW(log.totalCost)}</div>
+                  </div>
+                  <span class="car-log-odo">${formatNumber(log.odometer)} km</span>
+                </div>
+                <div class="car-tag-list">${(log.items || []).map((it) => `<span class="car-tag">${escapeHtml(it)}</span>`).join('')}</div>
+                ${log.memo ? `<div class="car-log-memo">${escapeHtml(log.memo)}</div>` : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `).join('');
+
+      contentEl.querySelectorAll('[data-edit-maint]').forEach((btn) => {
+        btn.addEventListener('click', () => openMaintModal(btn.dataset.editMaint));
+      });
+      return;
+    }
+
+    // Wash logs (세차 이력)
+    const sorted = [...(store.washLogs || [])].sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
+    if (!sorted.length) {
+      contentEl.innerHTML = `<div class="card empty-state"><div class="empty-state-title">세차 이력이 없습니다</div><div class="empty-state-desc">상단 [+ 세차 등록] 버튼으로 세차 기록을 남겨보세요.</div></div>`;
+      return;
+    }
+    const groups = groupCarLogsByMonth(sorted);
+    contentEl.innerHTML = groups.map((g) => `
+      <div class="car-month-group">
+        <div class="car-month-header">
+          <span class="car-month-title">${g.label}</span>
+          <span class="car-month-total">월 합계 ${formatKRW(g.total)}</span>
+        </div>
+        <div class="car-list">
+          ${g.logs.map((log) => `
+            <button type="button" class="car-log-card" data-edit-wash="${escapeHtml(log.id)}">
+              <div class="car-log-top">
+                <div>
+                  <div class="car-log-sub">${formatDotDate(log.date)} · ${escapeHtml(log.shopName || '세차장')}</div>
+                  <div class="car-log-cost">${formatKRW(log.totalCost)}</div>
+                </div>
+                <span class="car-log-odo">${formatNumber(log.odometer)} km</span>
+              </div>
+              <div class="car-tag-list">${(log.items || []).map((it) => `<span class="car-tag wash">${escapeHtml(it)}</span>`).join('')}</div>
+              ${log.memo ? `<div class="car-log-memo">${escapeHtml(log.memo)}</div>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `).join('');
+
+    contentEl.querySelectorAll('[data-edit-wash]').forEach((btn) => {
+      btn.addEventListener('click', () => openWashModal(btn.dataset.editWash));
+    });
+  }
+
+  // ==================== Care Alerts Tab (케어알림) ====================
+  function buildCareAlerts() {
+    const alerts = [];
+    const today = toDateKey(new Date());
+
+    // 1. Consumables >= 85%
+    (store.consumables || []).forEach((c) => {
+      const st = getConsumableStatus(c, store.car.odometer);
+      if (st.severity === 'overdue' || st.severity === 'soon') {
+        const parts = [];
+        if (st.remainingKm !== null) {
+          parts.push(st.remainingKm >= 0 ? `잔여 ${formatNumber(st.remainingKm)}km` : `${formatNumber(Math.abs(st.remainingKm))}km 초과`);
+        }
+        if (st.remainingDays !== null) {
+          parts.push(st.remainingDays >= 0 ? `잔여 ${st.remainingDays}일` : `${Math.abs(st.remainingDays)}일 초과`);
+        }
+        alerts.push({
+          id: `cons_${c.id}`,
+          kind: 'consumable',
+          targetId: c.id,
+          title: `${c.name} (${store.car.name || '내 자동차'})`,
+          subtitle: parts.join(' · ') || '교체 시기가 도래했습니다.',
+          badgeText: `${st.percent}%`,
+          severity: st.severity,
+          priority: st.severity === 'overdue' ? 100 + Math.min(50, st.percent - 100) : 75 + (st.percent - 85),
+          actionLabel: '교체 완료'
+        });
+      }
+    });
+
+    // 2. Custom alerts (D-7 이내 또는 경과)
+    (store.customAlerts || []).forEach((a) => {
+      if (!a.date) return;
+      const dDay = daysBetweenISO(today, a.date);
+      if (dDay <= 7) {
+        const badgeText = dDay < 0 ? `D+${Math.abs(dDay)}` : dDay === 0 ? 'D-Day' : `D-${dDay}`;
+        alerts.push({
+          id: `custom_${a.id}`,
+          kind: 'custom',
+          targetId: a.id,
+          title: a.title,
+          subtitle: `${formatDotDate(a.date)} 예정${a.repeatMonths > 0 ? ` · ${a.repeatMonths}개월 반복` : ''}${a.memo ? ` — ${a.memo}` : ''}`,
+          badgeText,
+          severity: dDay <= 0 ? 'overdue' : 'soon',
+          priority: dDay <= 0 ? 95 - dDay : 70 + (7 - dDay) * 3,
+          actionLabel: '완료'
+        });
+      }
+    });
+
+    return alerts.sort((a, b) => b.priority - a.priority);
+  }
+
+  function completeCustomAlert(alertId) {
+    const idx = (store.customAlerts || []).findIndex((a) => a.id === alertId);
+    if (idx === -1) return;
+    const item = store.customAlerts[idx];
+    if (Number(item.repeatMonths) > 0) {
+      store.customAlerts[idx] = {
+        ...item,
+        date: addMonthsToISO(item.date || toDateKey(new Date()), Number(item.repeatMonths)),
+        lastDoneDate: toDateKey(new Date())
+      };
+      showToast(`'${item.title}' 완료! 다음 알림일이 갱신되었습니다.`);
+    } else {
+      store.customAlerts.splice(idx, 1);
+      showToast(`'${item.title}' 알림을 완료 처리했습니다.`);
+    }
+    saveStore();
+    renderAll();
+  }
+
+  function renderCareTab() {
+    const boardEl = document.getElementById('careAlertsBoard');
+    const timelineEl = document.getElementById('careTimelineSection');
+    if (!boardEl || !timelineEl) return;
+
+    const alerts = buildCareAlerts();
+    boardEl.innerHTML = `
+      <div class="care-section-title">
+        <span>🔔 지금 챙겨야 할 케어 (${alerts.length})</span>
+        ${alerts.length ? '<span style="font-size:11px;color:var(--muted);font-weight:600;">우선순위순</span>' : ''}
+      </div>
+      ${alerts.length === 0 ? `
+        <div class="card empty-state" style="padding:20px 14px;">
+          <div class="empty-state-icon">✅</div>
+          <div class="empty-state-title">모든 항목이 양호한 상태입니다</div>
+          <div class="empty-state-desc">소모품 교체 임박(85%↑) 또는 등록된 알림 D-7 이내 시 여기에 표시됩니다.</div>
+        </div>
+      ` : alerts.map((al) => `
+        <div class="care-alert-card ${al.severity}">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="care-alert-badge ${al.severity}">${escapeHtml(al.badgeText)}</span>
+              <strong style="font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(al.title)}</strong>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${escapeHtml(al.subtitle)}</div>
+          </div>
+          <button type="button" class="btn-primary btn-sm" data-care-action="${escapeHtml(al.id)}" data-care-kind="${al.kind}" data-care-target="${escapeHtml(al.targetId)}">${al.actionLabel}</button>
+        </div>
+      `).join('')}
+    `;
+
+    boardEl.querySelectorAll('[data-care-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.careKind;
+        const targetId = btn.dataset.careTarget;
+        if (kind === 'consumable') {
+          const cons = store.consumables.find((c) => c.id === targetId);
+          if (cons && confirm(`'${cons.name}'을(를) 오늘 날짜(${formatDotDate(toDateKey(new Date()))})와 현재 주행거리(${formatNumber(store.car.odometer)}km)로 교체 등록하시겠습니까?`)) {
+            replaceConsumableNow(targetId);
+          }
+        } else if (kind === 'custom') {
+          completeCustomAlert(targetId);
+        }
+      });
+    });
+
+    // Unified timeline
+    const feed = [];
+    (store.trips || []).forEach((t) => {
+      const o = t.originName || shortAddr(t.originAddress) || '출발지';
+      const d = t.destinationName || shortAddr(t.destinationAddress) || '도착지';
+      feed.push({
+        id: `t_${t.id}`,
+        kind: 'drive',
+        icon: '🚗',
+        date: t.date,
+        ts: new Date(t.startTime || t.date).getTime() || 0,
+        title: `${o} → ${d}`,
+        detail: `${Number(t.distanceKm || 0).toFixed(1)} km · ${formatDurationKo(t.durationSec || 0)}${t.memo ? ` — ${t.memo}` : ''}`
+      });
+    });
+    (store.fuelLogs || []).forEach((f) => {
+      feed.push({
+        id: `f_${f.id}`,
+        kind: 'fuel',
+        icon: '⛽',
+        date: f.date,
+        ts: f.createdAt || 0,
+        title: `${f.stationName || '주유소'} 주유`,
+        detail: `${formatKRW(f.totalCost)}${f.liters > 0 ? ` · ${Number(f.liters).toFixed(1)}L` : ''} (${formatNumber(f.odometer)}km)`
+      });
+    });
+    (store.maintenanceLogs || []).forEach((m) => {
+      feed.push({
+        id: `m_${m.id}`,
+        kind: 'maintenance',
+        icon: '🔧',
+        date: m.date,
+        ts: m.createdAt || 0,
+        title: `${m.shopName || '정비소'} · ${(m.items || []).join(', ')}`,
+        detail: `${formatKRW(m.totalCost)} (${formatNumber(m.odometer)}km)${m.memo ? ` — ${m.memo}` : ''}`
+      });
+    });
+    (store.washLogs || []).forEach((w) => {
+      feed.push({
+        id: `w_${w.id}`,
+        kind: 'wash',
+        icon: '🫧',
+        date: w.date,
+        ts: w.createdAt || 0,
+        title: `${w.shopName || '세차장'} · ${(w.items || ['세차']).join(', ')}`,
+        detail: `${formatKRW(w.totalCost)} (${formatNumber(w.odometer)}km)${w.memo ? ` — ${w.memo}` : ''}`
+      });
+    });
+    feed.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : b.ts - a.ts));
+
+    const years = Array.from(new Set(feed.map((x) => (x.date || '').slice(0, 4)).filter((y) => y.length === 4))).sort((a, b) => b.localeCompare(a));
+    const months = Array.from(new Set(
+      feed
+        .filter((x) => careSelectedYear === 'all' || (x.date || '').slice(0, 4) === careSelectedYear)
+        .map((x) => (x.date || '').slice(5, 7))
+        .filter((m) => m.length === 2)
+    )).sort();
+
+    const filtered = feed.filter((x) => {
+      if (careFeedFilter !== 'all' && x.kind !== careFeedFilter) return false;
+      if (careSelectedYear !== 'all' && (x.date || '').slice(0, 4) !== careSelectedYear) return false;
+      if (careSelectedMonth !== 'all' && (x.date || '').slice(5, 7) !== careSelectedMonth) return false;
+      return true;
+    });
+    const visible = filtered.slice(0, careVisibleCount);
+
+    timelineEl.innerHTML = `
+      <div class="care-filter-row">
+        <span style="font-size:14px;font-weight:800;">🕒 통합 활동 타임라인 <span style="font-size:11.5px;color:var(--muted);">${filtered.length}건</span></span>
+        <div style="display:flex;gap:6px;">
+          <select id="careYearSelect" class="care-select" aria-label="연도 필터">
+            <option value="all">전체 연도</option>
+            ${years.map((y) => `<option value="${y}" ${careSelectedYear === y ? 'selected' : ''}>${y}년</option>`).join('')}
+          </select>
+          <select id="careMonthSelect" class="care-select" aria-label="월 필터">
+            <option value="all">전체 월</option>
+            ${months.map((m) => `<option value="${m}" ${careSelectedMonth === m ? 'selected' : ''}>${Number(m)}월</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="care-chips-row">
+        ${[
+          { id: 'all', label: '전체' },
+          { id: 'drive', label: '주행' },
+          { id: 'fuel', label: '주유' },
+          { id: 'maintenance', label: '정비' },
+          { id: 'wash', label: '세차' }
+        ].map((f) => `<button type="button" class="care-filter-chip ${careFeedFilter === f.id ? 'active' : ''}" data-care-filter="${f.id}">${f.label}</button>`).join('')}
+      </div>
+      ${visible.length === 0 ? `
+        <div class="card empty-state" style="padding:18px;"><div class="empty-state-desc">선택한 조건에 해당하는 활동 기록이 없습니다.</div></div>
+      ` : `
+        <div class="timeline-list">
+          ${visible.map((entry) => `
+            <div class="timeline-row">
+              <div class="timeline-icon ${entry.kind}">${entry.icon}</div>
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
+                  <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(entry.title)}</strong>
+                  <span style="font-size:11px;color:var(--muted);white-space:nowrap;">${formatDotDate(entry.date)}</span>
+                </div>
+                <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escapeHtml(entry.detail)}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        ${filtered.length > careVisibleCount ? `<button type="button" id="btnCareShowMore" class="btn-soft btn-sm" style="width:100%;margin-top:8px;">더보기 (남은 ${filtered.length - careVisibleCount}건)</button>` : ''}
+      `}
+    `;
+
+    document.getElementById('careYearSelect')?.addEventListener('change', (e) => {
+      careSelectedYear = e.target.value;
+      careSelectedMonth = 'all';
+      careVisibleCount = 10;
+      renderCareTab();
+    });
+    document.getElementById('careMonthSelect')?.addEventListener('change', (e) => {
+      careSelectedMonth = e.target.value;
+      careVisibleCount = 10;
+      renderCareTab();
+    });
+    timelineEl.querySelectorAll('[data-care-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        careFeedFilter = btn.dataset.careFilter;
+        careVisibleCount = 10;
+        renderCareTab();
+      });
+    });
+    document.getElementById('btnCareShowMore')?.addEventListener('click', () => {
+      careVisibleCount += 10;
+      renderCareTab();
+    });
+  }
+
+  // ==================== Car Cost Stats (나의 차량 유지비 in Stats Tab) ====================
+  function renderCarCostStats() {
+    const titleEl = document.getElementById('carCostTitle');
+    const bodyEl = document.getElementById('carCostBody');
+    if (!titleEl || !bodyEl) return;
+
+    document.querySelectorAll('.car-cost-period-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.carPeriod === carCostPeriod);
+    });
+
+    const fuelLogs = store.fuelLogs || [];
+    const maintLogs = store.maintenanceLogs || [];
+    const washLogs = store.washLogs || [];
+
+    let title = '';
+    let fuelCost = 0;
+    let maintCost = 0;
+    let washCost = 0;
+    let bars = [];
+
+    if (carCostPeriod === 'day') {
+      const ym = `${carCostDayYear}-${String(carCostDayMonth).padStart(2, '0')}`;
+      title = `${carCostDayYear}년 ${carCostDayMonth}월`;
+      const dayMap = new Map();
+      fuelLogs.filter((f) => (f.date || '').startsWith(ym)).forEach((f) => {
+        fuelCost += Number(f.totalCost || 0);
+        dayMap.set(f.date, (dayMap.get(f.date) || 0) + Number(f.totalCost || 0));
+      });
+      maintLogs.filter((m) => (m.date || '').startsWith(ym)).forEach((m) => {
+        maintCost += Number(m.totalCost || 0);
+        dayMap.set(m.date, (dayMap.get(m.date) || 0) + Number(m.totalCost || 0));
+      });
+      washLogs.filter((w) => (w.date || '').startsWith(ym)).forEach((w) => {
+        washCost += Number(w.totalCost || 0);
+        dayMap.set(w.date, (dayMap.get(w.date) || 0) + Number(w.totalCost || 0));
+      });
+      bars = Array.from(dayMap.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([date, val]) => ({
+        label: `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`,
+        val
+      }));
+    } else if (carCostPeriod === 'month') {
+      const yStr = String(carCostMonthYear);
+      title = `${carCostMonthYear}년`;
+      const mTotals = Array.from({ length: 12 }, () => 0);
+      fuelLogs.filter((f) => (f.date || '').startsWith(yStr)).forEach((f) => {
+        fuelCost += Number(f.totalCost || 0);
+        const m = Number((f.date || '').slice(5, 7));
+        if (m >= 1 && m <= 12) mTotals[m - 1] += Number(f.totalCost || 0);
+      });
+      maintLogs.filter((mLog) => (mLog.date || '').startsWith(yStr)).forEach((mLog) => {
+        maintCost += Number(mLog.totalCost || 0);
+        const m = Number((mLog.date || '').slice(5, 7));
+        if (m >= 1 && m <= 12) mTotals[m - 1] += Number(mLog.totalCost || 0);
+      });
+      washLogs.filter((w) => (w.date || '').startsWith(yStr)).forEach((w) => {
+        washCost += Number(w.totalCost || 0);
+        const m = Number((w.date || '').slice(5, 7));
+        if (m >= 1 && m <= 12) mTotals[m - 1] += Number(w.totalCost || 0);
+      });
+      bars = mTotals.map((val, idx) => ({ label: `${idx + 1}`, val }));
+    } else {
+      const endY = carCostYearEnd;
+      const startY = endY - 4;
+      title = `${startY}년 ~ ${endY}년`;
+      const yMap = new Map();
+      for (let y = startY; y <= endY; y++) yMap.set(y, 0);
+      fuelLogs.forEach((f) => {
+        const y = Number((f.date || '').slice(0, 4));
+        if (y >= startY && y <= endY) {
+          fuelCost += Number(f.totalCost || 0);
+          yMap.set(y, (yMap.get(y) || 0) + Number(f.totalCost || 0));
+        }
+      });
+      maintLogs.forEach((m) => {
+        const y = Number((m.date || '').slice(0, 4));
+        if (y >= startY && y <= endY) {
+          maintCost += Number(m.totalCost || 0);
+          yMap.set(y, (yMap.get(y) || 0) + Number(m.totalCost || 0));
+        }
+      });
+      washLogs.forEach((w) => {
+        const y = Number((w.date || '').slice(0, 4));
+        if (y >= startY && y <= endY) {
+          washCost += Number(w.totalCost || 0);
+          yMap.set(y, (yMap.get(y) || 0) + Number(w.totalCost || 0));
+        }
+      });
+      bars = Array.from(yMap.entries()).map(([y, val]) => ({ label: `${y}`, val }));
+    }
+
+    titleEl.textContent = title;
+    const totalCost = fuelCost + maintCost + washCost;
+    const maxVal = Math.max(1, ...bars.map((b) => b.val));
+
+    const fmtCostVal = (amt) => {
+      if (amt <= 0) return '';
+      if (carCostPeriod === 'month') return String(Math.round((amt / 10000) * 10) / 10);
+      if (carCostPeriod === 'year') return String(Math.round(amt / 10000));
+      if (amt >= 10000) return `${Math.round((amt / 10000) * 10) / 10}만`;
+      return formatNumber(amt);
+    };
+
+    bodyEl.innerHTML = `
+      <div class="car-cost-summary-grid">
+        <div class="car-cost-pill"><div class="car-cost-pill-lbl">주유비</div><div class="car-cost-pill-val">${formatKRW(fuelCost)}</div></div>
+        <div class="car-cost-pill"><div class="car-cost-pill-lbl">정비비</div><div class="car-cost-pill-val">${formatKRW(maintCost)}</div></div>
+        <div class="car-cost-pill"><div class="car-cost-pill-lbl">세차비</div><div class="car-cost-pill-val">${formatKRW(washCost)}</div></div>
+        <div class="car-cost-pill total"><div class="car-cost-pill-lbl">총 합계</div><div class="car-cost-pill-val">${formatKRW(totalCost)}</div></div>
+      </div>
+      ${bars.length === 0 || totalCost === 0 ? `
+        <div style="text-align:center;color:var(--muted);font-size:12px;padding:18px 0;">이 기간의 차량 지출 내역이 없습니다.</div>
+      ` : `
+        <div class="bar-chart">
+          ${bars.map((b) => {
+            const pct = b.val > 0 ? Math.max(8, Math.round((b.val / maxVal) * 78)) : 3;
+            return `
+              <div class="bar-col">
+                <span class="bar-val">${fmtCostVal(b.val)}</span>
+                <div class="bar-fill ${b.val <= 0 ? 'empty' : ''}" style="height:${pct}px;background:${b.val > 0 ? 'linear-gradient(180deg, #10b981, #059669)' : ''};"></div>
+                <span class="bar-lbl">${b.label}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    `;
+  }
+
+  // ==================== Modals: Consumable, Fuel, Maintenance, Wash, Custom Alert ====================
+  let editingConsId = null;
+  function openConsumableModal(id = null) {
+    editingConsId = id;
+    const item = id ? store.consumables.find((c) => c.id === id) : null;
+    document.getElementById('consModalTitle').textContent = item ? '소모품 항목 수정' : '소모품 항목 추가';
+    document.getElementById('consNameInput').value = item?.name || '';
+    document.getElementById('consIntervalKmInput').value = item?.intervalKm || '';
+    document.getElementById('consIntervalMonthsInput').value = item?.intervalMonths || '';
+    document.getElementById('consLastDateInput').value = item?.lastReplacedDate || store.car.purchaseDate || toDateKey(new Date());
+    document.getElementById('consLastOdoInput').value = item?.lastReplacedOdometer ?? store.car.odometer ?? 0;
+    document.getElementById('consMemoInput').value = item?.memo || '';
+    document.getElementById('btnDeleteCons').classList.toggle('hidden', !item);
+    document.getElementById('consumableModal').classList.remove('hidden');
+  }
+
+  let editingFuelId = null;
+  function openFuelModal(id = null) {
+    editingFuelId = id;
+    const item = id ? store.fuelLogs.find((f) => f.id === id) : null;
+    document.getElementById('fuelModalTitle').textContent = item ? '주유 기록 수정' : '주유 기록 추가';
+    document.getElementById('fuelDateInput').value = item?.date || toDateKey(new Date());
+    document.getElementById('fuelOdoInput').value = item?.odometer ?? store.car.odometer ?? 0;
+    document.getElementById('fuelStationInput').value = item?.stationName || '';
+    document.getElementById('fuelCostInput').value = item ? item.totalCost : '';
+    document.getElementById('fuelPplInput').value = item && item.pricePerLiter ? item.pricePerLiter : '';
+    document.getElementById('fuelMemoInput').value = item?.memo || '';
+    document.getElementById('btnDeleteFuel').classList.toggle('hidden', !item);
+    updateFuelCalcPreview();
+    document.getElementById('fuelModal').classList.remove('hidden');
+  }
+
+  function updateFuelCalcPreview() {
+    const cost = Number(document.getElementById('fuelCostInput').value) || 0;
+    const ppl = Number(document.getElementById('fuelPplInput').value) || 0;
+    const box = document.getElementById('fuelCalcBox');
+    if (cost > 0 && ppl > 0) {
+      document.getElementById('fuelCalcLiters').textContent = `${(cost / ppl).toFixed(2)} L`;
+      box.classList.remove('hidden');
+    } else {
+      box.classList.add('hidden');
+    }
+  }
+
+  let editingMaintId = null;
+  let maintSelectedCons = new Set();
+  function openMaintModal(id = null) {
+    editingMaintId = id;
+    const item = id ? store.maintenanceLogs.find((m) => m.id === id) : null;
+    const consNames = (store.consumables || []).map((c) => c.name);
+    maintSelectedCons = new Set((item?.items || []).filter((it) => consNames.includes(it)));
+    const customText = (item?.items || []).filter((it) => !consNames.includes(it)).join(', ');
+
+    document.getElementById('maintModalTitle').textContent = item ? '정비 이력 수정' : '정비소 방문 이력 등록';
+    document.getElementById('maintDateInput').value = item?.date || toDateKey(new Date());
+    document.getElementById('maintOdoInput').value = item?.odometer ?? store.car.odometer ?? 0;
+    document.getElementById('maintShopInput').value = item?.shopName || '';
+    document.getElementById('maintCostInput').value = item ? item.totalCost : '';
+    document.getElementById('maintCustomItemsInput').value = customText;
+    document.getElementById('maintMemoInput').value = item?.memo || '';
+    document.getElementById('chkMaintSyncConsumables').checked = !item;
+    document.getElementById('btnDeleteMaint').classList.toggle('hidden', !item);
+
+    const chipsEl = document.getElementById('maintConsumableChips');
+    chipsEl.innerHTML = consNames.map((n) => `
+      <button type="button" class="alias-chip ${maintSelectedCons.has(n) ? 'active' : ''}" data-maint-chip="${escapeHtml(n)}"
+        style="${maintSelectedCons.has(n) ? 'background:var(--blue);color:#fff;border-color:var(--blue);' : ''}">${escapeHtml(n)}</button>
+    `).join('');
+    document.getElementById('maintSyncRow').classList.toggle('hidden', maintSelectedCons.size === 0);
+
+    chipsEl.querySelectorAll('[data-maint-chip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const name = btn.dataset.maintChip;
+        if (maintSelectedCons.has(name)) maintSelectedCons.delete(name);
+        else maintSelectedCons.add(name);
+        const sel = maintSelectedCons.has(name);
+        btn.style.background = sel ? 'var(--blue)' : '';
+        btn.style.color = sel ? '#fff' : '';
+        btn.style.borderColor = sel ? 'var(--blue)' : '';
+        document.getElementById('maintSyncRow').classList.toggle('hidden', maintSelectedCons.size === 0);
+      });
+    });
+
+    document.getElementById('maintModal').classList.remove('hidden');
+  }
+
+  let editingWashId = null;
+  let washSelectedPresets = new Set();
+  const WASH_PRESETS = ['손세차', '자동세차', '셀프세차', '디테일링', '실내클리닝', '하부세차', '왁스/코팅'];
+  function openWashModal(id = null) {
+    editingWashId = id;
+    const item = id ? store.washLogs.find((w) => w.id === id) : null;
+    washSelectedPresets = new Set((item?.items || []).filter((it) => WASH_PRESETS.includes(it)));
+    const customText = (item?.items || []).filter((it) => !WASH_PRESETS.includes(it)).join(', ');
+
+    document.getElementById('washModalTitle').textContent = item ? '세차 이력 수정' : '세차 이력 등록';
+    document.getElementById('washDateInput').value = item?.date || toDateKey(new Date());
+    document.getElementById('washOdoInput').value = item?.odometer ?? store.car.odometer ?? 0;
+    document.getElementById('washShopInput').value = item?.shopName || '';
+    document.getElementById('washCostInput').value = item ? item.totalCost : '';
+    document.getElementById('washCustomItemsInput').value = customText;
+    document.getElementById('washMemoInput').value = item?.memo || '';
+    document.getElementById('btnDeleteWash').classList.toggle('hidden', !item);
+
+    const chipsEl = document.getElementById('washPresetChips');
+    chipsEl.innerHTML = WASH_PRESETS.map((n) => `
+      <button type="button" class="alias-chip" data-wash-chip="${escapeHtml(n)}"
+        style="${washSelectedPresets.has(n) ? 'background:var(--blue);color:#fff;border-color:var(--blue);' : ''}">${escapeHtml(n)}</button>
+    `).join('');
+
+    chipsEl.querySelectorAll('[data-wash-chip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const name = btn.dataset.washChip;
+        if (washSelectedPresets.has(name)) washSelectedPresets.delete(name);
+        else washSelectedPresets.add(name);
+        const sel = washSelectedPresets.has(name);
+        btn.style.background = sel ? 'var(--blue)' : '';
+        btn.style.color = sel ? '#fff' : '';
+        btn.style.borderColor = sel ? 'var(--blue)' : '';
+      });
+    });
+
+    document.getElementById('washModal').classList.remove('hidden');
+  }
+
+  let editingAlertId = null;
+  function openCustomAlertModal(id = null) {
+    editingAlertId = id;
+    const item = id ? (store.customAlerts || []).find((a) => a.id === id) : null;
+    document.getElementById('customAlertModalTitle').textContent = item ? '케어 알림 수정' : '케어 알림 추가';
+    document.getElementById('alertTitleInput').value = item?.title || '';
+    document.getElementById('alertDateInput').value = item?.date || toDateKey(new Date());
+    document.getElementById('alertRepeatMonthsInput').value = item?.repeatMonths ?? 0;
+    document.getElementById('alertMemoInput').value = item?.memo || '';
+    document.getElementById('btnDeleteAlert').classList.toggle('hidden', !item);
+    document.getElementById('customAlertModal').classList.remove('hidden');
+  }
+
+  function renderSettingsCustomAlerts() {
+    const listEl = document.getElementById('settingsCustomAlertList');
+    if (!listEl) return;
+    const alerts = [...(store.customAlerts || [])].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    if (!alerts.length) {
+      listEl.innerHTML = `<div class="hint-text" style="margin:0;">등록된 맞춤 알림이 없습니다.</div>`;
+      return;
+    }
+    listEl.innerHTML = alerts.map((a) => `
+      <div class="settings-alert-item">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(a.title)}</div>
+          <div style="font-size:11px;color:var(--muted);">${formatDotDate(a.date)}${a.repeatMonths > 0 ? ` · ${a.repeatMonths}개월 반복` : ''}</div>
+        </div>
+        <button type="button" class="btn-soft btn-sm" data-edit-custom-alert="${escapeHtml(a.id)}">수정</button>
+      </div>
+    `).join('');
+    listEl.querySelectorAll('[data-edit-custom-alert]').forEach((btn) => {
+      btn.addEventListener('click', () => openCustomAlertModal(btn.dataset.editCustomAlert));
+    });
+  }
+
+  function bindCarAndCareEvents() {
+    // Car subtabs & Add button
+    document.querySelectorAll('.car-subtab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        carSubTab = btn.dataset.carSub;
+        renderCarTab();
+      });
+    });
+    document.getElementById('btnCarAddAction')?.addEventListener('click', () => {
+      if (carSubTab === 'consumables') openConsumableModal(null);
+      else if (carSubTab === 'fuel') openFuelModal(null);
+      else if (carSubTab === 'maintenance') openMaintModal(null);
+      else openWashModal(null);
+    });
+    document.getElementById('btnCareAddAlert')?.addEventListener('click', () => openCustomAlertModal(null));
+
+    // Car Cost Stats controls
+    document.querySelectorAll('.car-cost-period-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        carCostPeriod = btn.dataset.carPeriod;
+        renderCarCostStats();
+      });
+    });
+    document.getElementById('btnCarCostPrev')?.addEventListener('click', () => {
+      if (carCostPeriod === 'day') {
+        carCostDayMonth--;
+        if (carCostDayMonth < 1) { carCostDayMonth = 12; carCostDayYear--; }
+      } else if (carCostPeriod === 'month') {
+        carCostMonthYear--;
+      } else {
+        carCostYearEnd -= 5;
+      }
+      renderCarCostStats();
+    });
+    document.getElementById('btnCarCostNext')?.addEventListener('click', () => {
+      if (carCostPeriod === 'day') {
+        carCostDayMonth++;
+        if (carCostDayMonth > 12) { carCostDayMonth = 1; carCostDayYear++; }
+      } else if (carCostPeriod === 'month') {
+        carCostMonthYear++;
+      } else {
+        carCostYearEnd += 5;
+      }
+      renderCarCostStats();
+    });
+    document.getElementById('btnCarCostNow')?.addEventListener('click', () => {
+      const now = new Date();
+      carCostDayYear = now.getFullYear();
+      carCostDayMonth = now.getMonth() + 1;
+      carCostMonthYear = now.getFullYear();
+      carCostYearEnd = Math.max(now.getFullYear(), 2026);
+      renderCarCostStats();
+    });
+
+    // Consumable form
+    document.getElementById('consumableForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = document.getElementById('consNameInput').value.trim();
+      const km = Number(document.getElementById('consIntervalKmInput').value) || 0;
+      const months = Number(document.getElementById('consIntervalMonthsInput').value) || 0;
+      if (!name) return showToast('소모품명을 입력해 주세요.');
+      if (!km && !months) return showToast('교체 주기(거리 또는 기간) 중 하나 이상 입력해 주세요.');
+      const entry = {
+        id: editingConsId || carUid('cons'),
+        name,
+        intervalKm: km > 0 ? km : undefined,
+        intervalMonths: months > 0 ? months : undefined,
+        lastReplacedDate: document.getElementById('consLastDateInput').value || toDateKey(new Date()),
+        lastReplacedOdometer: Math.max(0, Number(document.getElementById('consLastOdoInput').value) || 0),
+        memo: document.getElementById('consMemoInput').value.trim() || undefined
+      };
+      if (editingConsId) {
+        store.consumables = store.consumables.map((c) => (c.id === editingConsId ? entry : c));
+      } else {
+        store.consumables.push(entry);
+      }
+      saveStore();
+      document.getElementById('consumableModal').classList.add('hidden');
+      renderAll();
+      showToast(editingConsId ? '소모품을 수정했습니다.' : '소모품을 추가했습니다.');
+    });
+    document.getElementById('btnDeleteCons')?.addEventListener('click', () => {
+      if (!editingConsId || !confirm('이 소모품 항목을 삭제하시겠습니까?')) return;
+      store.consumables = store.consumables.filter((c) => c.id !== editingConsId);
+      saveStore();
+      document.getElementById('consumableModal').classList.add('hidden');
+      renderAll();
+      showToast('소모품을 삭제했습니다.');
+    });
+
+    // Fuel form
+    document.getElementById('fuelCostInput')?.addEventListener('input', updateFuelCalcPreview);
+    document.getElementById('fuelPplInput')?.addEventListener('input', updateFuelCalcPreview);
+    document.getElementById('fuelForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const totalCost = Math.max(0, Number(document.getElementById('fuelCostInput').value) || 0);
+      if (totalCost <= 0) return showToast('주유 금액을 입력해 주세요.');
+      const ppl = Math.max(0, Number(document.getElementById('fuelPplInput').value) || 0);
+      const liters = ppl > 0 ? Number((totalCost / ppl).toFixed(2)) : 0;
+      const odometer = Math.max(0, Number(document.getElementById('fuelOdoInput').value) || 0);
+      const existing = editingFuelId ? store.fuelLogs.find((f) => f.id === editingFuelId) : null;
+      const entry = {
+        id: editingFuelId || carUid('fuel'),
+        date: document.getElementById('fuelDateInput').value || toDateKey(new Date()),
+        stationName: document.getElementById('fuelStationInput').value.trim() || '주유소',
+        totalCost,
+        pricePerLiter: ppl,
+        liters,
+        odometer,
+        memo: document.getElementById('fuelMemoInput').value.trim(),
+        createdAt: existing?.createdAt || Date.now()
+      };
+      if (editingFuelId) {
+        store.fuelLogs = store.fuelLogs.map((f) => (f.id === editingFuelId ? entry : f));
+      } else {
+        store.fuelLogs.push(entry);
+      }
+      updateCarOdometerIfHigher(odometer);
+      saveStore();
+      document.getElementById('fuelModal').classList.add('hidden');
+      renderAll();
+      showToast('주유 기록을 저장했습니다.');
+    });
+    document.getElementById('btnDeleteFuel')?.addEventListener('click', () => {
+      if (!editingFuelId || !confirm('이 주유 기록을 삭제하시겠습니까?')) return;
+      store.fuelLogs = store.fuelLogs.filter((f) => f.id !== editingFuelId);
+      saveStore();
+      document.getElementById('fuelModal').classList.add('hidden');
+      renderAll();
+      showToast('주유 기록을 삭제했습니다.');
+    });
+
+    // Maintenance form
+    document.getElementById('maintForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const customList = document.getElementById('maintCustomItemsInput').value.split(',').map((s) => s.trim()).filter(Boolean);
+      const items = [...Array.from(maintSelectedCons), ...customList];
+      if (!items.length) return showToast('점검·교체 항목을 1개 이상 선택하거나 입력해 주세요.');
+      const date = document.getElementById('maintDateInput').value || toDateKey(new Date());
+      const odometer = Math.max(0, Number(document.getElementById('maintOdoInput').value) || 0);
+      const existing = editingMaintId ? store.maintenanceLogs.find((m) => m.id === editingMaintId) : null;
+      const entry = {
+        id: editingMaintId || carUid('maint'),
+        date,
+        shopName: document.getElementById('maintShopInput').value.trim() || '정비소',
+        items,
+        totalCost: Math.max(0, Number(document.getElementById('maintCostInput').value) || 0),
+        odometer,
+        memo: document.getElementById('maintMemoInput').value.trim(),
+        createdAt: existing?.createdAt || Date.now()
+      };
+      if (editingMaintId) {
+        store.maintenanceLogs = store.maintenanceLogs.map((m) => (m.id === editingMaintId ? entry : m));
+      } else {
+        store.maintenanceLogs.push(entry);
+      }
+      if (document.getElementById('chkMaintSyncConsumables').checked && maintSelectedCons.size > 0) {
+        store.consumables = store.consumables.map((c) => (
+          maintSelectedCons.has(c.name)
+            ? { ...c, lastReplacedDate: date, lastReplacedOdometer: odometer }
+            : c
+        ));
+      }
+      updateCarOdometerIfHigher(odometer);
+      saveStore();
+      document.getElementById('maintModal').classList.add('hidden');
+      renderAll();
+      showToast('정비 이력을 저장했습니다.');
+    });
+    document.getElementById('btnDeleteMaint')?.addEventListener('click', () => {
+      if (!editingMaintId || !confirm('이 정비 이력을 삭제하시겠습니까?')) return;
+      store.maintenanceLogs = store.maintenanceLogs.filter((m) => m.id !== editingMaintId);
+      saveStore();
+      document.getElementById('maintModal').classList.add('hidden');
+      renderAll();
+      showToast('정비 이력을 삭제했습니다.');
+    });
+
+    // Wash form (세차 이력)
+    document.getElementById('washForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const customList = document.getElementById('washCustomItemsInput').value.split(',').map((s) => s.trim()).filter(Boolean);
+      const items = [...Array.from(washSelectedPresets), ...customList];
+      if (!items.length) items.push('세차');
+      const date = document.getElementById('washDateInput').value || toDateKey(new Date());
+      const odometer = Math.max(0, Number(document.getElementById('washOdoInput').value) || 0);
+      const existing = editingWashId ? store.washLogs.find((w) => w.id === editingWashId) : null;
+      const entry = {
+        id: editingWashId || carUid('wash'),
+        date,
+        shopName: document.getElementById('washShopInput').value.trim() || '세차장',
+        items,
+        totalCost: Math.max(0, Number(document.getElementById('washCostInput').value) || 0),
+        odometer,
+        memo: document.getElementById('washMemoInput').value.trim(),
+        createdAt: existing?.createdAt || Date.now()
+      };
+      if (editingWashId) {
+        store.washLogs = store.washLogs.map((w) => (w.id === editingWashId ? entry : w));
+      } else {
+        store.washLogs.push(entry);
+      }
+      updateCarOdometerIfHigher(odometer);
+      saveStore();
+      document.getElementById('washModal').classList.add('hidden');
+      renderAll();
+      showToast('세차 이력을 저장했습니다.');
+    });
+    document.getElementById('btnDeleteWash')?.addEventListener('click', () => {
+      if (!editingWashId || !confirm('이 세차 이력을 삭제하시겠습니까?')) return;
+      store.washLogs = store.washLogs.filter((w) => w.id !== editingWashId);
+      saveStore();
+      document.getElementById('washModal').classList.add('hidden');
+      renderAll();
+      showToast('세차 이력을 삭제했습니다.');
+    });
+
+    // Custom alert form (알림 추가/수정)
+    document.querySelectorAll('.alert-preset-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.getElementById('alertTitleInput').value = chip.dataset.alertTitle;
+      });
+    });
+    document.getElementById('customAlertForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const title = document.getElementById('alertTitleInput').value.trim();
+      const date = document.getElementById('alertDateInput').value;
+      if (!title || !date) return showToast('알림 제목과 예정일을 입력해 주세요.');
+      const existing = editingAlertId ? store.customAlerts.find((a) => a.id === editingAlertId) : null;
+      const entry = {
+        id: editingAlertId || carUid('alert'),
+        title,
+        date,
+        repeatMonths: Math.max(0, Number(document.getElementById('alertRepeatMonthsInput').value) || 0),
+        memo: document.getElementById('alertMemoInput').value.trim(),
+        createdAt: existing?.createdAt || Date.now()
+      };
+      if (editingAlertId) {
+        store.customAlerts = store.customAlerts.map((a) => (a.id === editingAlertId ? entry : a));
+      } else {
+        store.customAlerts.push(entry);
+      }
+      saveStore();
+      document.getElementById('customAlertModal').classList.add('hidden');
+      renderSettingsCustomAlerts();
+      renderAll();
+      showToast('알림을 저장했습니다.');
+    });
+    document.getElementById('btnDeleteAlert')?.addEventListener('click', () => {
+      if (!editingAlertId || !confirm('이 알림을 삭제하시겠습니까?')) return;
+      store.customAlerts = store.customAlerts.filter((a) => a.id !== editingAlertId);
+      saveStore();
+      document.getElementById('customAlertModal').classList.add('hidden');
+      renderSettingsCustomAlerts();
+      renderAll();
+      showToast('알림을 삭제했습니다.');
     });
   }
 
