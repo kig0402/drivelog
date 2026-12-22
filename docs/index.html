@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.29" />
+  <link rel="stylesheet" href="styles.css?v=1.0.30" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -403,7 +403,7 @@
           </label>
         </div>
         <div class="setting-row" style="margin-bottom:8px;">
-          <span style="font-size:12.5px;">⛽ 주유소 1분 정차 시 주유기록 알림</span>
+          <span style="font-size:12.5px;">⛽ 주유소 · 🔧 정비소 · 🫧 세차장 1분 정차 알림</span>
           <label class="switch">
             <input type="checkbox" id="chkFuelStationAlert" checked />
             <span class="slider"></span>
@@ -444,7 +444,7 @@
       <div class="settings-section">
         <div class="settings-title">
           <span>🔄 앱 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.29</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.30</span>
         </div>
         <div class="settings-data-grid">
           <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱 새로고침</button>
@@ -887,11 +887,11 @@
     </div>
   </div>
 
-  <!-- ==================== GAS STATION STOP PROMPT MODAL ==================== -->
+  <!-- ==================== PLACE STOP PROMPT MODAL (주유소·정비소·세차장) ==================== -->
   <div id="gasStationPromptModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="modal-header">
-        <h3>⛽ 주유소 정차 감지</h3>
+        <h3 id="gasStationPromptTitle">⛽ 주유소 정차 감지</h3>
         <button class="modal-close-btn" data-close="gasStationPromptModal">✕</button>
       </div>
       <p id="gasStationPromptText" style="font-size:14px;line-height:1.55;margin:0 0 14px;">주유소에 1분 이상 정차 중입니다. 지금 주유 기록을 남기시겠습니까?</p>
@@ -913,7 +913,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.29"></script>
-  <script src="app.js?v=1.0.29"></script>
+  <script src="gpsFilter.js?v=1.0.30"></script>
+  <script src="app.js?v=1.0.30"></script>
 </body>
 </html>

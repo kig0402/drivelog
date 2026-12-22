@@ -4778,11 +4778,11 @@
     });
   }
 
-  // ==================== Gas Station 1-Min Stop Detection (BT Connected) ====================
+  // ==================== Place 1-Min Stop Detection (Gas / Maintenance / Wash) ====================
   let gasStopAnchor = null; // { lat, lng, sinceMs }
-  let gasLookupCache = { lat: 0, lng: 0, ts: 0, stationName: null };
+  let gasLookupCache = { lat: 0, lng: 0, ts: 0, detected: null };
   let gasPromptCooldownUntil = 0;
-  let lastDetectedGasStation = '';
+  let lastDetectedPlace = { type: 'fuel', name: '' };
   let lastDetectedGasPrice = 0;
 
   function resetGasStationStopState() {
@@ -4816,51 +4816,99 @@
     return { price: getFallbackFuelPrice(stationName), isLive: false };
   }
 
-  function findNearbyGasStationKakao(lat, lng) {
+  function kakaoSearchCategory(places, code, loc, radius) {
     return new Promise((resolve) => {
-      if (!window.kakao?.maps?.services) {
-        initKakaoSdk();
-        return resolve(null);
-      }
       try {
-        const places = new window.kakao.maps.services.Places();
-        const loc = new window.kakao.maps.LatLng(lat, lng);
         places.categorySearch(
-          'OL7',
+          code,
           (data, status) => {
             if (status === window.kakao.maps.services.Status.OK && Array.isArray(data) && data.length) {
               const nearest = data[0];
-              const dist = Number(nearest.distance || 999);
-              if (dist <= 65 && nearest.place_name) {
+              if (Number(nearest.distance || 999) <= radius && nearest.place_name) {
                 return resolve(nearest.place_name);
               }
             }
             resolve(null);
           },
-          { location: loc, radius: 65, sort: window.kakao.maps.services.SortBy.DISTANCE }
+          { location: loc, radius, sort: window.kakao.maps.services.SortBy.DISTANCE }
         );
-      } catch {
-        resolve(null);
-      }
+      } catch { resolve(null); }
     });
   }
 
-  function showGasStationPrompt(stationName, gasPrice = 0, isLivePrice = false) {
-    lastDetectedGasStation = stationName || '주유소';
+  function kakaoSearchKeyword(places, keyword, loc, radius) {
+    return new Promise((resolve) => {
+      try {
+        places.keywordSearch(
+          keyword,
+          (data, status) => {
+            if (status === window.kakao.maps.services.Status.OK && Array.isArray(data) && data.length) {
+              const nearest = data[0];
+              if (Number(nearest.distance || 999) <= radius && nearest.place_name) {
+                return resolve(nearest.place_name);
+              }
+            }
+            resolve(null);
+          },
+          { location: loc, radius, sort: window.kakao.maps.services.SortBy.DISTANCE }
+        );
+      } catch { resolve(null); }
+    });
+  }
+
+  async function findNearbyAutoPlaceKakao(lat, lng) {
+    if (!window.kakao?.maps?.services) {
+      initKakaoSdk();
+      return null;
+    }
+    const places = new window.kakao.maps.services.Places();
+    const loc = new window.kakao.maps.LatLng(lat, lng);
+
+    // 1. 주유소/충전소 (OL7)
+    const gasName = await kakaoSearchCategory(places, 'OL7', loc, 65);
+    if (gasName) return { type: 'fuel', name: gasName };
+
+    // 2. 정비소 (기아 오토큐 우선, 일반 자동차정비 포함)
+    const autoQName = await kakaoSearchKeyword(places, '오토큐', loc, 70);
+    if (autoQName) return { type: 'maint', name: autoQName };
+    const maintName = await kakaoSearchKeyword(places, '자동차정비', loc, 70);
+    if (maintName) return { type: 'maint', name: maintName };
+
+    // 3. 세차장
+    const washName = await kakaoSearchKeyword(places, '세차', loc, 70);
+    if (washName) return { type: 'wash', name: washName };
+
+    return null;
+  }
+
+  function showPlaceStopPrompt(type, placeName, gasPrice = 0, isLivePrice = false) {
+    lastDetectedPlace = { type, name: placeName };
     lastDetectedGasPrice = Number(gasPrice || 0);
+
+    const titleEl = document.getElementById('gasStationPromptTitle');
     const textEl = document.getElementById('gasStationPromptText');
+    const actionBtn = document.getElementById('btnOpenFuelFromPrompt');
+
+    const meta = {
+      fuel: { title: '⛽ 주유소 정차 감지', btn: '⛽ 주유 기록하기', verb: '주유 기록을 남기시겠습니까?' },
+      maint: { title: '🔧 정비소 정차 감지', btn: '🔧 정비 기록하기', verb: '정비 이력을 기록하시겠습니까?' },
+      wash: { title: '🫧 세차장 정차 감지', btn: '🫧 세차 기록하기', verb: '세차 이력을 기록하시겠습니까?' }
+    }[type] || { title: '⛽ 주유소 정차 감지', btn: '⛽ 주유 기록하기', verb: '주유 기록을 남기시겠습니까?' };
+
+    if (titleEl) titleEl.textContent = meta.title;
+    if (actionBtn) actionBtn.textContent = meta.btn;
     if (textEl) {
-      const priceNote = lastDetectedGasPrice > 0
+      const priceNote = type === 'fuel' && lastDetectedGasPrice > 0
         ? ` (${isLivePrice ? '실시간 휘발유 ' : '최근 단가 '}${formatNumber(lastDetectedGasPrice)}원/L)`
         : '';
-      textEl.textContent = `'${lastDetectedGasStation}'${priceNote}에 1분 이상 정차 중입니다. 지금 주유 기록을 남기시겠습니까?`;
+      textEl.textContent = `'${placeName}'${priceNote}에 1분 이상 정차 중입니다. 지금 ${meta.verb}`;
     }
     document.getElementById('gasStationPromptModal')?.classList.remove('hidden');
 
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
-        new Notification('⛽ 주유소 정차 감지', {
-          body: `${lastDetectedGasStation}에 1분 이상 정차 중입니다. 주유 기록을 남겨보세요.`
+        new Notification(meta.title, {
+          body: `${placeName}에 1분 이상 정차 중입니다. ${meta.verb}`
         });
       } catch {}
     }
@@ -4908,38 +4956,52 @@
       ? window.DriveGpsFilter.haversineMeters(gasLookupCache.lat, gasLookupCache.lng, lat, lng)
       : 999;
 
-    let stationName = null;
+    let detected = null;
     if (distFromCache < 50 && now - gasLookupCache.ts < 15000) {
-      stationName = gasLookupCache.stationName;
+      detected = gasLookupCache.detected;
     } else {
-      stationName = await findNearbyGasStationKakao(lat, lng);
-      gasLookupCache = { lat, lng, ts: now, stationName };
+      detected = await findNearbyAutoPlaceKakao(lat, lng);
+      gasLookupCache = { lat, lng, ts: now, detected };
     }
 
-    if (stationName) {
+    if (detected && detected.name) {
       gasPromptCooldownUntil = now + 15 * 60 * 1000; // 15분 쿨다운
       gasStopAnchor = null;
-      const priceInfo = await fetchGasPriceForStation(lat, lng, stationName);
-      showGasStationPrompt(stationName, priceInfo.price, priceInfo.isLive);
+      if (detected.type === 'fuel') {
+        const priceInfo = await fetchGasPriceForStation(lat, lng, detected.name);
+        showPlaceStopPrompt('fuel', detected.name, priceInfo.price, priceInfo.isLive);
+      } else {
+        showPlaceStopPrompt(detected.type, detected.name);
+      }
     }
   }
 
   document.getElementById('btnOpenFuelFromPrompt')?.addEventListener('click', () => {
     document.getElementById('gasStationPromptModal')?.classList.add('hidden');
+    const { type, name } = lastDetectedPlace;
     activeTab = 'car';
-    carSubTab = 'fuel';
+    carSubTab = type === 'maint' ? 'maintenance' : type === 'wash' ? 'wash' : 'fuel';
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'car'));
     document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === 'tab-car'));
     renderCarTab();
-    openFuelModal(null);
-    const stInput = document.getElementById('fuelStationInput');
-    if (stInput && lastDetectedGasStation) {
-      stInput.value = lastDetectedGasStation;
-    }
-    const pplInput = document.getElementById('fuelPplInput');
-    if (pplInput && lastDetectedGasPrice > 0) {
-      pplInput.value = String(lastDetectedGasPrice);
-      updateFuelCalcPreview();
+
+    if (type === 'maint') {
+      openMaintModal(null);
+      const shopEl = document.getElementById('maintShopInput');
+      if (shopEl && name) shopEl.value = name;
+    } else if (type === 'wash') {
+      openWashModal(null);
+      const shopEl = document.getElementById('washShopInput');
+      if (shopEl && name) shopEl.value = name;
+    } else {
+      openFuelModal(null);
+      const stInput = document.getElementById('fuelStationInput');
+      if (stInput && name) stInput.value = name;
+      const pplInput = document.getElementById('fuelPplInput');
+      if (pplInput && lastDetectedGasPrice > 0) {
+        pplInput.value = String(lastDetectedGasPrice);
+        updateFuelCalcPreview();
+      }
     }
   });
 
