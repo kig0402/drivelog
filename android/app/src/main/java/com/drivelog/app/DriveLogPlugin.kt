@@ -22,6 +22,11 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+import kotlin.math.*
 
 @CapacitorPlugin(name = "DriveLogNative")
 class DriveLogPlugin : Plugin() {
@@ -338,6 +343,148 @@ class DriveLogPlugin : Plugin() {
             act.applySystemBarAppearance(isDark)
         }
         call.resolve(JSObject().put("isDark", isDark))
+    }
+
+    @PluginMethod
+    fun fetchOpinetGasPrice(call: PluginCall) {
+        val lat = call.getDouble("lat")
+        val lng = call.getDouble("lng")
+        val apiKey = call.getString("apiKey")?.trim() ?: ""
+        val targetName = call.getString("stationName")?.trim() ?: ""
+
+        if (lat == null || lng == null || apiKey.isBlank()) {
+            call.resolve(JSObject().put("price", 0))
+            return
+        }
+
+        Executors.newSingleThreadExecutor().execute {
+            try {
+                val (kx, ky) = wgs84ToKatec(lat, lng)
+                val urlStr = "https://www.opinet.co.kr/api/aroundAll.do" +
+                    "?code=${URLEncoder.encode(apiKey, "UTF-8")}" +
+                    "&x=${kx.roundToInt()}&y=${ky.roundToInt()}" +
+                    "&radius=300&sort=2&prodcd=B027&out=json"
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                conn.disconnect()
+
+                val root = JSONObject(body)
+                val oilArr = root.optJSONObject("RESULT")?.optJSONArray("OIL")
+                if (oilArr == null || oilArr.length() == 0) {
+                    call.resolve(JSObject().put("price", 0))
+                    return@execute
+                }
+
+                var bestObj = oilArr.getJSONObject(0)
+                if (targetName.isNotBlank()) {
+                    val normTarget = targetName.replace(" ", "").lowercase()
+                    for (i in 0 until oilArr.length()) {
+                        val obj = oilArr.getJSONObject(i)
+                        val osNm = obj.optString("OS_NM", "").replace(" ", "").lowercase()
+                        if (osNm.isNotBlank() && (osNm.contains(normTarget) || normTarget.contains(osNm))) {
+                            bestObj = obj
+                            break
+                        }
+                    }
+                }
+
+                val price = bestObj.optInt("PRICE", 0)
+                val osNm = bestObj.optString("OS_NM", "")
+                call.resolve(JSObject().apply {
+                    put("price", price)
+                    put("stationName", osNm)
+                })
+            } catch (_: Exception) {
+                call.resolve(JSObject().put("price", 0))
+            }
+        }
+    }
+
+    private fun wgs84ToKatec(latDeg: Double, lngDeg: Double): Pair<Double, Double> {
+        val d2r = PI / 180.0
+        val lat = latDeg * d2r
+        val lon = lngDeg * d2r
+
+        // 1. WGS84 -> Geocentric XYZ
+        val aW = 6378137.0
+        val fW = 1.0 / 298.257223563
+        val e2W = 2 * fW - fW * fW
+        val sinLat = sin(lat)
+        val cosLat = cos(lat)
+        val nW = aW / sqrt(1.0 - e2W * sinLat * sinLat)
+        val xW = nW * cosLat * cos(lon)
+        val yW = nW * cosLat * sin(lon)
+        val zW = nW * (1.0 - e2W) * sinLat
+
+        // 2. Inverse Bursa-Wolf to Bessel 1841 (negated towgs84: -115.80, 474.99, 674.11, 1.16, -2.31, -1.63, 6.43)
+        val dx = 115.80
+        val dy = -474.99
+        val dz = -674.11
+        val s = -6.43e-6
+        val rx = -1.16 * d2r / 3600.0
+        val ry = 2.31 * d2r / 3600.0
+        val rz = 1.63 * d2r / 3600.0
+
+        val xB = dx + (1.0 + s) * (xW + rz * yW - ry * zW)
+        val yB = dy + (1.0 + s) * (-rz * xW + yW + rx * zW)
+        val zB = dz + (1.0 + s) * (ry * xW - rx * yW + zW)
+
+        // 3. Bessel 1841 XYZ -> Geodetic
+        val aB = 6377397.155
+        val fB = 1.0 / 299.1528128
+        val e2B = 2 * fB - fB * fB
+        val p = sqrt(xB * xB + yB * yB)
+        var phi = atan2(zB, p * (1.0 - e2B))
+        repeat(5) {
+            val sp = sin(phi)
+            val nB = aB / sqrt(1.0 - e2B * sp * sp)
+            phi = atan2(zB + e2B * nB * sp, p)
+        }
+        val lam = atan2(yB, xB)
+
+        // 4. Transverse Mercator (KATEC: lon0=128, lat0=38, k0=0.9999, x0=400000, y0=600000)
+        val lon0 = 128.0 * d2r
+        val lat0 = 38.0 * d2r
+        val k0 = 0.9999
+        val ep2 = e2B / (1.0 - e2B)
+
+        fun meridionalArc(ph: Double): Double {
+            val e4 = e2B * e2B
+            val e6 = e4 * e2B
+            return aB * (
+                (1.0 - e2B / 4.0 - 3.0 * e4 / 64.0 - 5.0 * e6 / 256.0) * ph -
+                (3.0 * e2B / 8.0 + 3.0 * e4 / 32.0 + 45.0 * e6 / 1024.0) * sin(2.0 * ph) +
+                (15.0 * e4 / 256.0 + 45.0 * e6 / 1024.0) * sin(4.0 * ph) -
+                (35.0 * e6 / 3072.0) * sin(6.0 * ph)
+            )
+        }
+
+        val sp = sin(phi)
+        val cp = cos(phi)
+        val tp = tan(phi)
+        val nu = aB / sqrt(1.0 - e2B * sp * sp)
+        val t = tp * tp
+        val c = ep2 * cp * cp
+        val bigA = cp * (lam - lon0)
+        val m = meridionalArc(phi)
+        val m0 = meridionalArc(lat0)
+
+        val easting = 400000.0 + k0 * nu * (
+            bigA + (1.0 - t + c) * bigA.pow(3) / 6.0 +
+            (5.0 - 18.0 * t + t * t + 72.0 * c - 58.0 * ep2) * bigA.pow(5) / 120.0
+        )
+        val northing = 600000.0 + k0 * (
+            m - m0 + nu * tp * (
+                bigA * bigA / 2.0 +
+                (5.0 - t + 9.0 * c + 4.0 * c * c) * bigA.pow(4) / 24.0 +
+                (61.0 - 58.0 * t + t * t + 600.0 * c - 330.0 * ep2) * bigA.pow(6) / 720.0
+            )
+        )
+        return Pair(easting, northing)
     }
 
     private fun hasPerm(permission: String): Boolean =

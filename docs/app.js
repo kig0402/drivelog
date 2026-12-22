@@ -28,6 +28,7 @@
     osrmEnabled: true,
     careNotifEnabled: true,
     fuelStationAlertEnabled: true,
+    opinetApiKey: '',
     placeAliases: [] // [{ name, lat, lng }]
   };
 
@@ -2235,8 +2236,20 @@
   async function ingestTrip(trip) {
     if (!trip || !trip.id) return;
     const idx = store.trips.findIndex((t) => t.id === trip.id);
-    if (idx >= 0) store.trips[idx] = mergeTripObjects(store.trips[idx], trip);
-    else store.trips.unshift(trip);
+    if (idx >= 0) {
+      store.trips[idx] = mergeTripObjects(store.trips[idx], trip);
+    } else {
+      store.trips.unshift(trip);
+      const distKm = Number(trip.distanceKm || 0);
+      if (distKm > 0 && !String(trip.id).startsWith('demo-')) {
+        const baseExact = Number(store.car.odometerExact ?? store.car.odometer ?? 0);
+        const nextExact = Math.round((baseExact + distKm) * 100) / 100;
+        store.car.odometerExact = nextExact;
+        store.car.odometer = Math.round(nextExact);
+        store.car.odometerUpdatedDate = trip.date || toDateKey(new Date());
+        store.car.updatedAt = Date.now();
+      }
+    }
     saveStore();
     await enrichTripMetadata(store.trips.find((t) => t.id === trip.id) || trip, settings.osrmEnabled);
     todayDateKey = trip.date;
@@ -2339,6 +2352,8 @@
     if (careChk) careChk.checked = settings.careNotifEnabled !== false;
     const fuelAlertChk = document.getElementById('chkFuelStationAlert');
     if (fuelAlertChk) fuelAlertChk.checked = settings.fuelStationAlertEnabled !== false;
+    const opinetInput = document.getElementById('opinetApiKeyInput');
+    if (opinetInput) opinetInput.value = settings.opinetApiKey || '';
     document.getElementById('settingsSelectedBt').textContent = settings.targetBtAddress
       ? `${settings.targetBtName} (${settings.targetBtAddress})`
       : '미지정';
@@ -2583,6 +2598,8 @@
         targetBtName: settings.targetBtName,
         osrmEnabled: true,
         careNotifEnabled: settings.careNotifEnabled !== false,
+        fuelStationAlertEnabled: settings.fuelStationAlertEnabled !== false,
+        opinetApiKey: settings.opinetApiKey || '',
         placeAliases: settings.placeAliases || []
       };
       const metaJson = JSON.stringify(metaObj);
@@ -3376,6 +3393,11 @@
       saveSettings();
       showToast(settings.fuelStationAlertEnabled ? '주유소 정차 자동 알림을 켰습니다.' : '주유소 정차 자동 알림을 껐습니다.');
     });
+    document.getElementById('opinetApiKeyInput')?.addEventListener('change', (e) => {
+      settings.opinetApiKey = e.target.value.trim();
+      saveSettings();
+      showToast(settings.opinetApiKey ? '오피넷 API 인증키를 저장했습니다.' : '오피넷 API 인증키를 비웠습니다.');
+    });
     document.getElementById('btnSettingsAddAlert')?.addEventListener('click', () => {
       openCustomAlertModal(null);
     });
@@ -3584,6 +3606,7 @@
     const n = Math.max(0, Number(odo || 0));
     if (n > (store.car.odometer || 0)) {
       store.car.odometer = n;
+      store.car.odometerExact = n;
       store.car.odometerUpdatedDate = toDateKey(new Date());
       store.car.updatedAt = Date.now();
     }
@@ -3647,6 +3670,7 @@
           name: newName,
           purchaseDate: newPurchase,
           odometer: newOdo,
+          odometerExact: newOdo,
           odometerUpdatedDate: newOdoDate,
           updatedAt: Date.now()
         };
@@ -4759,9 +4783,37 @@
   let gasLookupCache = { lat: 0, lng: 0, ts: 0, stationName: null };
   let gasPromptCooldownUntil = 0;
   let lastDetectedGasStation = '';
+  let lastDetectedGasPrice = 0;
 
   function resetGasStationStopState() {
     gasStopAnchor = null;
+  }
+
+  function getFallbackFuelPrice(stationName) {
+    const logs = [...(store.fuelLogs || [])]
+      .filter((f) => Number(f.pricePerLiter || 0) > 0)
+      .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
+    if (!logs.length) return 0;
+    if (stationName) {
+      const norm = stationName.replace(/\s+/g, '').toLowerCase();
+      const same = logs.find((f) => (f.stationName || '').replace(/\s+/g, '').toLowerCase() === norm);
+      if (same) return Number(same.pricePerLiter);
+    }
+    return Number(logs[0].pricePerLiter || 0);
+  }
+
+  async function fetchGasPriceForStation(lat, lng, stationName) {
+    const np = nativePlugin();
+    const apiKey = (settings.opinetApiKey || '').trim();
+    if (np && apiKey && typeof np.fetchOpinetGasPrice === 'function') {
+      try {
+        const res = await np.fetchOpinetGasPrice({ lat, lng, apiKey, stationName });
+        if (res && Number(res.price) > 0) {
+          return { price: Number(res.price), isLive: true };
+        }
+      } catch {}
+    }
+    return { price: getFallbackFuelPrice(stationName), isLive: false };
   }
 
   function findNearbyGasStationKakao(lat, lng) {
@@ -4793,11 +4845,15 @@
     });
   }
 
-  function showGasStationPrompt(stationName) {
+  function showGasStationPrompt(stationName, gasPrice = 0, isLivePrice = false) {
     lastDetectedGasStation = stationName || '주유소';
+    lastDetectedGasPrice = Number(gasPrice || 0);
     const textEl = document.getElementById('gasStationPromptText');
     if (textEl) {
-      textEl.textContent = `'${lastDetectedGasStation}'에 1분 이상 정차 중입니다. 지금 주유 기록을 남기시겠습니까?`;
+      const priceNote = lastDetectedGasPrice > 0
+        ? ` (${isLivePrice ? '실시간 휘발유 ' : '최근 단가 '}${formatNumber(lastDetectedGasPrice)}원/L)`
+        : '';
+      textEl.textContent = `'${lastDetectedGasStation}'${priceNote}에 1분 이상 정차 중입니다. 지금 주유 기록을 남기시겠습니까?`;
     }
     document.getElementById('gasStationPromptModal')?.classList.remove('hidden');
 
@@ -4863,7 +4919,8 @@
     if (stationName) {
       gasPromptCooldownUntil = now + 15 * 60 * 1000; // 15분 쿨다운
       gasStopAnchor = null;
-      showGasStationPrompt(stationName);
+      const priceInfo = await fetchGasPriceForStation(lat, lng, stationName);
+      showGasStationPrompt(stationName, priceInfo.price, priceInfo.isLive);
     }
   }
 
@@ -4878,6 +4935,11 @@
     const stInput = document.getElementById('fuelStationInput');
     if (stInput && lastDetectedGasStation) {
       stInput.value = lastDetectedGasStation;
+    }
+    const pplInput = document.getElementById('fuelPplInput');
+    if (pplInput && lastDetectedGasPrice > 0) {
+      pplInput.value = String(lastDetectedGasPrice);
+      updateFuelCalcPreview();
     }
   });
 

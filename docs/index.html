@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.28" />
+  <link rel="stylesheet" href="styles.css?v=1.0.29" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -409,6 +409,10 @@
             <span class="slider"></span>
           </label>
         </div>
+        <div style="margin-bottom:10px;">
+          <label style="display:block;font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:4px;">오피넷(Opinet) API 인증키 (실시간 휘발유 단가용, 선택)</label>
+          <input type="text" id="opinetApiKeyInput" placeholder="opinet.co.kr 무료 인증키 입력 시 실시간 단가 자동 입력" style="width:100%;padding:7px 10px;border-radius:9px;border:1px solid var(--line);background:var(--soft);color:var(--ink);font-size:12px;box-sizing:border-box;" />
+        </div>
         <div class="setting-row" style="margin-bottom:8px;">
           <span class="hint-text" style="margin:0;">소모품 교체 시기, 자동차 검사 등 알림을 등록합니다.</span>
           <button type="button" id="btnSettingsAddAlert" class="btn-primary btn-sm">+ 알림 추가</button>
@@ -440,7 +444,7 @@
       <div class="settings-section">
         <div class="settings-title">
           <span>🔄 앱 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.28</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.29</span>
         </div>
         <div class="settings-data-grid">
           <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱 새로고침</button>
@@ -909,7 +913,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.28"></script>
-  <script src="app.js?v=1.0.28"></script>
+  <script src="gpsFilter.js?v=1.0.29"></script>
+  <script src="app.js?v=1.0.29"></script>
 </body>
 </html>
