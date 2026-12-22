@@ -114,6 +114,7 @@
     startTimeMs: 0,
     elapsedSec: 0,
     distanceKm: 0,
+    odoSyncOffsetKm: 0,
     currentSpeedKmh: 0,
     maxSpeedKmh: 0,
     points: [],
@@ -2153,6 +2154,7 @@
     liveState.startTimeMs = Date.now();
     liveState.elapsedSec = 0;
     liveState.distanceKm = 0;
+    liveState.odoSyncOffsetKm = 0;
     liveState.currentSpeedKmh = 0;
     liveState.maxSpeedKmh = 0;
     liveState.points = [];
@@ -2241,9 +2243,12 @@
     } else {
       store.trips.unshift(trip);
       const distKm = Number(trip.distanceKm || 0);
-      if (distKm > 0 && !String(trip.id).startsWith('demo-')) {
+      const alreadySyncedKm = Number(liveState.odoSyncOffsetKm || 0);
+      const addKm = Math.max(0, distKm - alreadySyncedKm);
+      liveState.odoSyncOffsetKm = 0;
+      if (addKm > 0 && !String(trip.id).startsWith('demo-')) {
         const baseExact = Number(store.car.odometerExact ?? store.car.odometer ?? 0);
-        const nextExact = Math.round((baseExact + distKm) * 100) / 100;
+        const nextExact = Math.round((baseExact + addKm) * 100) / 100;
         store.car.odometerExact = nextExact;
         store.car.odometer = Math.round(nextExact);
         store.car.odometerUpdatedDate = trip.date || toDateKey(new Date());
@@ -3602,12 +3607,30 @@
     return { ratio, percent, remainingKm, remainingDays, severity };
   }
 
-  function updateCarOdometerIfHigher(odo) {
+  function getEffectiveCarOdometer() {
+    const base = Number(store.car.odometerExact ?? store.car.odometer ?? 0);
+    if (liveState.active) {
+      const liveExtra = Math.max(0, Number(liveState.distanceKm || 0) - Number(liveState.odoSyncOffsetKm || 0));
+      return Math.round(base + liveExtra);
+    }
+    return Math.round(base);
+  }
+
+  function updateCarOdometerIfHigher(odo, recordDate = '') {
     const n = Math.max(0, Number(odo || 0));
+    const today = toDateKey(new Date());
+    if (liveState.active && recordDate === today && n > 0) {
+      store.car.odometer = n;
+      store.car.odometerExact = n;
+      store.car.odometerUpdatedDate = today;
+      store.car.updatedAt = Date.now();
+      liveState.odoSyncOffsetKm = Number(liveState.distanceKm || 0);
+      return;
+    }
     if (n > (store.car.odometer || 0)) {
       store.car.odometer = n;
       store.car.odometerExact = n;
-      store.car.odometerUpdatedDate = toDateKey(new Date());
+      store.car.odometerUpdatedDate = recordDate || today;
       store.car.updatedAt = Date.now();
     }
   }
@@ -4330,7 +4353,7 @@
     document.getElementById('consIntervalKmInput').value = item?.intervalKm || '';
     document.getElementById('consIntervalMonthsInput').value = item?.intervalMonths || '';
     document.getElementById('consLastDateInput').value = item?.lastReplacedDate || store.car.purchaseDate || toDateKey(new Date());
-    document.getElementById('consLastOdoInput').value = item?.lastReplacedOdometer ?? store.car.odometer ?? 0;
+    document.getElementById('consLastOdoInput').value = item?.lastReplacedOdometer ?? getEffectiveCarOdometer();
     document.getElementById('consMemoInput').value = item?.memo || '';
     document.getElementById('btnDeleteCons').classList.toggle('hidden', !item);
     document.getElementById('consumableModal').classList.remove('hidden');
@@ -4342,7 +4365,7 @@
     const item = id ? store.fuelLogs.find((f) => f.id === id) : null;
     document.getElementById('fuelModalTitle').textContent = item ? '주유 기록 수정' : '주유 기록 추가';
     document.getElementById('fuelDateInput').value = item?.date || toDateKey(new Date());
-    document.getElementById('fuelOdoInput').value = item?.odometer ?? store.car.odometer ?? 0;
+    document.getElementById('fuelOdoInput').value = item?.odometer ?? getEffectiveCarOdometer();
     document.getElementById('fuelStationInput').value = item?.stationName || '';
     document.getElementById('fuelCostInput').value = item ? item.totalCost : '';
     document.getElementById('fuelPplInput').value = item && item.pricePerLiter ? item.pricePerLiter : '';
@@ -4375,7 +4398,7 @@
 
     document.getElementById('maintModalTitle').textContent = item ? '정비 이력 수정' : '정비소 방문 이력 등록';
     document.getElementById('maintDateInput').value = item?.date || toDateKey(new Date());
-    document.getElementById('maintOdoInput').value = item?.odometer ?? store.car.odometer ?? 0;
+    document.getElementById('maintOdoInput').value = item?.odometer ?? getEffectiveCarOdometer();
     document.getElementById('maintShopInput').value = item?.shopName || '';
     document.getElementById('maintCostInput').value = item ? item.totalCost : '';
     document.getElementById('maintCustomItemsInput').value = customText;
@@ -4417,7 +4440,7 @@
 
     document.getElementById('washModalTitle').textContent = item ? '세차 이력 수정' : '세차 이력 등록';
     document.getElementById('washDateInput').value = item?.date || toDateKey(new Date());
-    document.getElementById('washOdoInput').value = item?.odometer ?? store.car.odometer ?? 0;
+    document.getElementById('washOdoInput').value = item?.odometer ?? getEffectiveCarOdometer();
     document.getElementById('washShopInput').value = item?.shopName || '';
     document.getElementById('washCostInput').value = item ? item.totalCost : '';
     document.getElementById('washCustomItemsInput').value = customText;
@@ -4636,7 +4659,7 @@
       } else {
         store.fuelLogs.push(entry);
       }
-      updateCarOdometerIfHigher(odometer);
+      updateCarOdometerIfHigher(odometer, entry.date);
       saveStore();
       document.getElementById('fuelModal').classList.add('hidden');
       renderAll();
@@ -4682,7 +4705,7 @@
             : c
         ));
       }
-      updateCarOdometerIfHigher(odometer);
+      updateCarOdometerIfHigher(odometer, date);
       saveStore();
       document.getElementById('maintModal').classList.add('hidden');
       renderAll();
@@ -4721,7 +4744,7 @@
       } else {
         store.washLogs.push(entry);
       }
-      updateCarOdometerIfHigher(odometer);
+      updateCarOdometerIfHigher(odometer, date);
       saveStore();
       document.getElementById('washModal').classList.add('hidden');
       renderAll();
