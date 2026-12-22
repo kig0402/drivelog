@@ -3224,13 +3224,15 @@
       document.getElementById('fbAccountModal').classList.remove('hidden');
     });
 
-    // Modal close buttons & backdrop click
+    // Modal close buttons & backdrop click (auto-save valid inputs on outside tap)
     document.querySelectorAll('[data-close]').forEach((btn) => {
       btn.addEventListener('click', () => document.getElementById(btn.dataset.close)?.classList.add('hidden'));
     });
     document.querySelectorAll('.modal-backdrop').forEach((bg) => {
       bg.addEventListener('click', (e) => {
-        if (e.target === bg) bg.classList.add('hidden');
+        if (e.target !== bg) return;
+        tryAutoSaveModal(bg.id);
+        bg.classList.add('hidden');
       });
     });
 
@@ -4389,6 +4391,59 @@
     listEl.querySelectorAll('[data-edit-custom-alert]').forEach((btn) => {
       btn.addEventListener('click', () => openCustomAlertModal(btn.dataset.editCustomAlert));
     });
+  }
+
+  function tryAutoSaveModal(modalId) {
+    if (modalId === 'memoEditModal') {
+      const txt = document.getElementById('memoTextInput')?.value.trim();
+      if (txt) saveMemoEdit(false);
+      return;
+    }
+    if (modalId === 'placeEditModal') {
+      const name = document.getElementById('placeNameInput')?.value.trim();
+      if (name) savePlaceEdit(false);
+      return;
+    }
+    if (modalId === 'consumableModal') {
+      const name = document.getElementById('consNameInput')?.value.trim();
+      const km = Number(document.getElementById('consIntervalKmInput')?.value) || 0;
+      const months = Number(document.getElementById('consIntervalMonthsInput')?.value) || 0;
+      if (name && (km > 0 || months > 0)) {
+        document.getElementById('consumableForm')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+      return;
+    }
+    if (modalId === 'fuelModal') {
+      const cost = Number(document.getElementById('fuelCostInput')?.value) || 0;
+      if (cost > 0) {
+        document.getElementById('fuelForm')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+      return;
+    }
+    if (modalId === 'maintModal') {
+      const customList = (document.getElementById('maintCustomItemsInput')?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (maintSelectedCons.size > 0 || customList.length > 0) {
+        document.getElementById('maintForm')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+      return;
+    }
+    if (modalId === 'washModal') {
+      const shop = document.getElementById('washShopInput')?.value.trim();
+      const cost = Number(document.getElementById('washCostInput')?.value) || 0;
+      const memo = document.getElementById('washMemoInput')?.value.trim();
+      const custom = document.getElementById('washCustomItemsInput')?.value.trim();
+      if (editingWashId || shop || cost > 0 || memo || custom || washSelectedPresets.size > 0) {
+        document.getElementById('washForm')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+      return;
+    }
+    if (modalId === 'customAlertModal') {
+      const title = document.getElementById('alertTitleInput')?.value.trim();
+      const date = document.getElementById('alertDateInput')?.value;
+      if (title && date) {
+        document.getElementById('customAlertForm')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+    }
   }
 
   function bindCarAndCareEvents() {

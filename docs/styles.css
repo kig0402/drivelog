@@ -346,6 +346,15 @@ button {
   min-height: calc(100dvh - 210px);
 }
 
+#statSwipeViewport,
+#statSwipeViewport .swipe-track,
+#statSwipeViewport .swipe-pane-current,
+#carCostSwipeViewport,
+#carCostSwipeViewport .swipe-track,
+#carCostSwipeViewport .swipe-pane-current {
+  min-height: 0;
+}
+
 .swipe-pane-peek {
   position: absolute;
   top: 0;
@@ -975,7 +984,7 @@ button {
 }
 
 .map-canvas.stat-mini {
-  height: 112px;
+  height: 56px;
 }
 
 .map-footer-note {
