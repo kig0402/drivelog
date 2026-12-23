@@ -2311,22 +2311,21 @@ button {
 
 .car-cost-summary-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
   margin-bottom: 12px;
 }
 
 .car-cost-pill {
-  grid-column: span 2;
   background: var(--soft);
   border-radius: 12px;
-  padding: 10px 8px;
+  padding: 10px 12px;
   text-align: center;
   min-width: 0;
 }
 
-.car-cost-pill.wide-half {
-  grid-column: span 3;
+.car-cost-pill.full-row {
+  grid-column: span 2;
 }
 
 .car-cost-pill.total {

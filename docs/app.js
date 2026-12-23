@@ -4519,8 +4519,8 @@
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">주유비</div><div class="car-cost-pill-val">${formatKRW(fuelCost)}</div></div>
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">정비비</div><div class="car-cost-pill-val">${formatKRW(maintCost)}</div></div>
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">세차비</div><div class="car-cost-pill-val">${formatKRW(washCost)}</div></div>
-        <div class="car-cost-pill wide-half"><div class="car-cost-pill-lbl">기타</div><div class="car-cost-pill-val">${formatKRW(otherCost)}</div></div>
-        <div class="car-cost-pill wide-half total"><div class="car-cost-pill-lbl">총 합계</div><div class="car-cost-pill-val">${formatKRW(totalCost)}</div></div>
+        <div class="car-cost-pill"><div class="car-cost-pill-lbl">기타</div><div class="car-cost-pill-val">${formatKRW(otherCost)}</div></div>
+        <div class="car-cost-pill full-row total"><div class="car-cost-pill-lbl">총 합계</div><div class="car-cost-pill-val">${formatKRW(totalCost)}</div></div>
       </div>
       ${bars.length === 0 || totalCost === 0 ? `
         <div style="text-align:center;color:var(--muted);font-size:12px;padding:18px 0;">이 기간의 차량 지출 내역이 없습니다.</div>
