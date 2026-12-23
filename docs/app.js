@@ -55,6 +55,7 @@
     fuelLogs: [],
     maintenanceLogs: [],
     washLogs: [],
+    otherLogs: [],
     customAlerts: []
   });
 
@@ -75,6 +76,7 @@
     if (!Array.isArray(store.fuelLogs)) store.fuelLogs = [];
     if (!Array.isArray(store.maintenanceLogs)) store.maintenanceLogs = [];
     if (!Array.isArray(store.washLogs)) store.washLogs = [];
+    if (!Array.isArray(store.otherLogs)) store.otherLogs = [];
     if (!Array.isArray(store.customAlerts)) store.customAlerts = [];
   }
   ensureCarStoreDefaults();
@@ -1536,6 +1538,7 @@
     (store.fuelLogs || []).forEach((f) => addTag(f.date, 'fuel', '주유'));
     (store.maintenanceLogs || []).forEach((m) => addTag(m.date, 'maint', '정비'));
     (store.washLogs || []).forEach((w) => addTag(w.date, 'wash', '세차'));
+    (store.otherLogs || []).forEach((o) => addTag(o.date, 'other', '기타'));
     (store.consumables || []).forEach((c) => {
       if (c.lastReplacedDate) addTag(c.lastReplacedDate, 'cons', '소모품');
     });
@@ -1636,13 +1639,14 @@
     const fuels = (store.fuelLogs || []).filter((f) => f.date === dateKey);
     const maints = (store.maintenanceLogs || []).filter((m) => m.date === dateKey);
     const washes = (store.washLogs || []).filter((w) => w.date === dateKey);
+    const others = (store.otherLogs || []).filter((o) => o.date === dateKey);
     const cons = (store.consumables || []).filter((c) => c.lastReplacedDate === dateKey);
     const alerts = (store.customAlerts || []).filter((a) => a.date === dateKey);
-    return { fuels, maints, washes, cons, alerts };
+    return { fuels, maints, washes, others, cons, alerts };
   }
 
   function buildDayExtraCardsHtml(dateKey) {
-    const { fuels, maints, washes, cons, alerts } = getDayExtraCounts(dateKey);
+    const { fuels, maints, washes, others, cons, alerts } = getDayExtraCounts(dateKey);
     const extraItems = [];
     fuels.forEach((f) => {
       extraItems.push(`
@@ -1679,6 +1683,16 @@
         </div>
       `);
     });
+    others.forEach((o) => {
+      extraItems.push(`
+        <div class="car-log-card" style="cursor:default;">
+          <div class="car-log-top">
+            <div><div class="car-log-sub">🧾 기타 · ${escapeHtml(o.title || '기타 지출')}</div><div class="car-log-cost">${formatKRW(o.totalCost)}</div></div>
+          </div>
+          ${o.memo ? `<div class="car-log-memo">${escapeHtml(o.memo)}</div>` : ''}
+        </div>
+      `);
+    });
     cons.forEach((c) => {
       extraItems.push(`
         <div class="car-log-card" style="cursor:default;">
@@ -1698,7 +1712,7 @@
 
   function renderCalendarSelectedDayList() {
     const dayTrips = sortTripsDesc(store.trips.filter((t) => t.date === calSelectedDate));
-    const { fuels, maints, washes, cons, alerts } = getDayExtraCounts(calSelectedDate);
+    const { fuels, maints, washes, others, cons, alerts } = getDayExtraCounts(calSelectedDate);
 
     document.getElementById('calSelectedDateTitle').textContent = formatKoreanDate(calSelectedDate);
     const totalKm = dayTrips.reduce((s, t) => s + Number(t.distanceKm || 0), 0);
@@ -1707,6 +1721,7 @@
     if (fuels.length) summaryParts.push(`주유 ${fuels.length}`);
     if (maints.length) summaryParts.push(`정비 ${maints.length}`);
     if (washes.length) summaryParts.push(`세차 ${washes.length}`);
+    if (others.length) summaryParts.push(`기타 ${others.length}`);
     if (cons.length) summaryParts.push(`소모품 ${cons.length}`);
     if (alerts.length) summaryParts.push(`알림 ${alerts.length}`);
 
@@ -1794,6 +1809,7 @@
     (store.fuelLogs || []).forEach((f) => { if (f.date) dateSet.add(f.date); });
     (store.maintenanceLogs || []).forEach((m) => { if (m.date) dateSet.add(m.date); });
     (store.washLogs || []).forEach((w) => { if (w.date) dateSet.add(w.date); });
+    (store.otherLogs || []).forEach((o) => { if (o.date) dateSet.add(o.date); });
     (store.consumables || []).forEach((c) => { if (c.lastReplacedDate) dateSet.add(c.lastReplacedDate); });
     (store.customAlerts || []).forEach((a) => { if (a.date) dateSet.add(a.date); });
 
@@ -1835,7 +1851,7 @@
         monthTripCount += list.length;
         list.forEach((t) => { monthKm += Number(t.distanceKm || 0); });
         const ex = getDayExtraCounts(dk);
-        monthExtraCount += ex.fuels.length + ex.maints.length + ex.washes.length + ex.cons.length + ex.alerts.length;
+        monthExtraCount += ex.fuels.length + ex.maints.length + ex.washes.length + ex.others.length + ex.cons.length + ex.alerts.length;
       });
 
       const monthSummaryParts = [];
@@ -1860,6 +1876,7 @@
         if (ex.fuels.length) dayParts.push(`주유 ${ex.fuels.length}`);
         if (ex.maints.length) dayParts.push(`정비 ${ex.maints.length}`);
         if (ex.washes.length) dayParts.push(`세차 ${ex.washes.length}`);
+        if (ex.others.length) dayParts.push(`기타 ${ex.others.length}`);
         if (ex.cons.length) dayParts.push(`소모품 ${ex.cons.length}`);
         if (ex.alerts.length) dayParts.push(`알림 ${ex.alerts.length}`);
 
@@ -2620,6 +2637,7 @@
         fuelLogs: store.fuelLogs || [],
         maintenanceLogs: store.maintenanceLogs || [],
         washLogs: store.washLogs || [],
+        otherLogs: store.otherLogs || [],
         customAlerts: store.customAlerts || []
       };
       const carJson = JSON.stringify(carObj);
@@ -2759,6 +2777,7 @@
         if (Array.isArray(obj.fuelLogs)) store.fuelLogs = obj.fuelLogs;
         if (Array.isArray(obj.maintenanceLogs)) store.maintenanceLogs = obj.maintenanceLogs;
         if (Array.isArray(obj.washLogs)) store.washLogs = obj.washLogs;
+        if (Array.isArray(obj.otherLogs)) store.otherLogs = obj.otherLogs;
         if (Array.isArray(obj.customAlerts)) store.customAlerts = obj.customAlerts;
         ensureCarStoreDefaults();
         fbSyncedCarJson = payload;
@@ -3288,15 +3307,6 @@
       });
     });
 
-    document.getElementById('btnThemeToggle').addEventListener('click', () => {
-      const order = ['system', 'light', 'dark'];
-      const next = order[(order.indexOf(settings.themeMode) + 1) % order.length];
-      settings.themeMode = next;
-      saveSettings();
-      applyTheme();
-      const labels = { system: '시스템 자동 테마', light: '라이트 테마', dark: '다크 테마' };
-      showToast(labels[next]);
-    });
     document.getElementById('btnSettings').addEventListener('click', openSettingsModal);
     document.getElementById('btnBtStatusPill').addEventListener('click', openSettingsModal);
     document.getElementById('btnFirebaseAccount').addEventListener('click', () => {
@@ -3769,7 +3779,8 @@
         consumables: '+ 소모품 추가',
         fuel: '+ 주유 기록',
         maintenance: '+ 정비 등록',
-        wash: '+ 세차 등록'
+        wash: '+ 세차 등록',
+        other: '+ 기타 등록'
       };
       addBtn.textContent = labels[carSubTab] || '+ 추가';
     }
@@ -3910,14 +3921,51 @@
       return;
     }
 
-    // Wash logs (세차 이력)
-    const sorted = [...(store.washLogs || [])].sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
-    if (!sorted.length) {
-      contentEl.innerHTML = `<div class="card empty-state"><div class="empty-state-title">세차 이력이 없습니다</div><div class="empty-state-desc">상단 [+ 세차 등록] 버튼으로 세차 기록을 남겨보세요.</div></div>`;
+    if (carSubTab === 'wash') {
+      const sorted = [...(store.washLogs || [])].sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
+      if (!sorted.length) {
+        contentEl.innerHTML = `<div class="card empty-state"><div class="empty-state-title">세차 이력이 없습니다</div><div class="empty-state-desc">상단 [+ 세차 등록] 버튼으로 세차 기록을 남겨보세요.</div></div>`;
+        return;
+      }
+      const groups = groupCarLogsByMonth(sorted);
+      contentEl.innerHTML = groups.map((g) => `
+        <div class="car-month-group">
+          <div class="car-month-header">
+            <span class="car-month-title">${g.label}</span>
+            <span class="car-month-total">월 합계 ${formatKRW(g.total)}</span>
+          </div>
+          <div class="car-list">
+            ${g.logs.map((log) => `
+              <button type="button" class="car-log-card" data-edit-wash="${escapeHtml(log.id)}">
+                <div class="car-log-top">
+                  <div>
+                    <div class="car-log-sub">${formatDotDate(log.date)} · ${escapeHtml(log.shopName || '세차장')}</div>
+                    <div class="car-log-cost">${formatKRW(log.totalCost)}</div>
+                  </div>
+                  <span class="car-log-odo">${formatNumber(log.odometer)} km</span>
+                </div>
+                <div class="car-tag-list">${(log.items || []).map((it) => `<span class="car-tag wash">${escapeHtml(it)}</span>`).join('')}</div>
+                ${log.memo ? `<div class="car-log-memo">${escapeHtml(log.memo)}</div>` : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `).join('');
+
+      contentEl.querySelectorAll('[data-edit-wash]').forEach((btn) => {
+        btn.addEventListener('click', () => openWashModal(btn.dataset.editWash));
+      });
       return;
     }
-    const groups = groupCarLogsByMonth(sorted);
-    contentEl.innerHTML = groups.map((g) => `
+
+    // Other expenses (기타: 보험료, 자동차세 등)
+    const sortedOthers = [...(store.otherLogs || [])].sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (b.createdAt || 0) - (a.createdAt || 0)));
+    if (!sortedOthers.length) {
+      contentEl.innerHTML = `<div class="card empty-state"><div class="empty-state-title">기타 지출 내역이 없습니다</div><div class="empty-state-desc">보험료, 자동차세, 통행료 등 차량 관련 지출을 [+ 기타 등록]으로 기록해 보세요.</div></div>`;
+      return;
+    }
+    const otherGroups = groupCarLogsByMonth(sortedOthers);
+    contentEl.innerHTML = otherGroups.map((g) => `
       <div class="car-month-group">
         <div class="car-month-header">
           <span class="car-month-title">${g.label}</span>
@@ -3925,15 +3973,13 @@
         </div>
         <div class="car-list">
           ${g.logs.map((log) => `
-            <button type="button" class="car-log-card" data-edit-wash="${escapeHtml(log.id)}">
+            <button type="button" class="car-log-card" data-edit-other="${escapeHtml(log.id)}">
               <div class="car-log-top">
                 <div>
-                  <div class="car-log-sub">${formatDotDate(log.date)} · ${escapeHtml(log.shopName || '세차장')}</div>
+                  <div class="car-log-sub">${formatDotDate(log.date)} · ${escapeHtml(log.title || '기타 지출')}</div>
                   <div class="car-log-cost">${formatKRW(log.totalCost)}</div>
                 </div>
-                <span class="car-log-odo">${formatNumber(log.odometer)} km</span>
               </div>
-              <div class="car-tag-list">${(log.items || []).map((it) => `<span class="car-tag wash">${escapeHtml(it)}</span>`).join('')}</div>
               ${log.memo ? `<div class="car-log-memo">${escapeHtml(log.memo)}</div>` : ''}
             </button>
           `).join('')}
@@ -3941,8 +3987,8 @@
       </div>
     `).join('');
 
-    contentEl.querySelectorAll('[data-edit-wash]').forEach((btn) => {
-      btn.addEventListener('click', () => openWashModal(btn.dataset.editWash));
+    contentEl.querySelectorAll('[data-edit-other]').forEach((btn) => {
+      btn.addEventListener('click', () => openOtherModal(btn.dataset.editOther));
     });
   }
 
@@ -4112,6 +4158,17 @@
         detail: `${formatKRW(w.totalCost)} (${formatNumber(w.odometer)}km)${w.memo ? ` — ${w.memo}` : ''}`
       });
     });
+    (store.otherLogs || []).forEach((o) => {
+      feed.push({
+        id: `o_${o.id}`,
+        kind: 'other',
+        icon: '🧾',
+        date: o.date,
+        ts: o.createdAt || 0,
+        title: o.title || '기타 지출',
+        detail: `${formatKRW(o.totalCost)}${o.memo ? ` — ${o.memo}` : ''}`
+      });
+    });
     feed.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : b.ts - a.ts));
 
     const years = Array.from(new Set(feed.map((x) => (x.date || '').slice(0, 4)).filter((y) => y.length === 4))).sort((a, b) => b.localeCompare(a));
@@ -4150,7 +4207,8 @@
           { id: 'drive', label: '주행' },
           { id: 'fuel', label: '주유' },
           { id: 'maintenance', label: '정비' },
-          { id: 'wash', label: '세차' }
+          { id: 'wash', label: '세차' },
+          { id: 'other', label: '기타' }
         ].map((f) => `<button type="button" class="care-filter-chip ${careFeedFilter === f.id ? 'active' : ''}" data-care-filter="${f.id}">${f.label}</button>`).join('')}
       </div>
       ${visible.length === 0 ? `
@@ -4216,11 +4274,13 @@
     const fuelLogs = store.fuelLogs || [];
     const maintLogs = store.maintenanceLogs || [];
     const washLogs = store.washLogs || [];
+    const otherLogs = store.otherLogs || [];
 
     let title = '';
     let fuelCost = 0;
     let maintCost = 0;
     let washCost = 0;
+    let otherCost = 0;
     let bars = [];
 
     if (carCostPeriod === 'day') {
@@ -4242,6 +4302,10 @@
       washLogs.filter((w) => (w.date || '').startsWith(ym)).forEach((w) => {
         washCost += Number(w.totalCost || 0);
         dayMap.set(w.date, (dayMap.get(w.date) || 0) + Number(w.totalCost || 0));
+      });
+      otherLogs.filter((o) => (o.date || '').startsWith(ym)).forEach((o) => {
+        otherCost += Number(o.totalCost || 0);
+        dayMap.set(o.date, (dayMap.get(o.date) || 0) + Number(o.totalCost || 0));
       });
       bars = Array.from(dayMap.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([date, val]) => ({
         label: `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`,
@@ -4266,6 +4330,11 @@
         washCost += Number(w.totalCost || 0);
         const m = Number((w.date || '').slice(5, 7));
         if (m >= 1 && m <= 12) mTotals[m - 1] += Number(w.totalCost || 0);
+      });
+      otherLogs.filter((o) => (o.date || '').startsWith(yStr)).forEach((o) => {
+        otherCost += Number(o.totalCost || 0);
+        const m = Number((o.date || '').slice(5, 7));
+        if (m >= 1 && m <= 12) mTotals[m - 1] += Number(o.totalCost || 0);
       });
       bars = mTotals.map((val, idx) => ({ label: `${idx + 1}`, val }));
     } else {
@@ -4295,10 +4364,17 @@
           yMap.set(y, (yMap.get(y) || 0) + Number(w.totalCost || 0));
         }
       });
+      otherLogs.forEach((o) => {
+        const y = Number((o.date || '').slice(0, 4));
+        if (y >= startY && y <= endY) {
+          otherCost += Number(o.totalCost || 0);
+          yMap.set(y, (yMap.get(y) || 0) + Number(o.totalCost || 0));
+        }
+      });
       bars = Array.from(yMap.entries()).map(([y, val]) => ({ label: `${y}`, val }));
     }
 
-    const totalCost = fuelCost + maintCost + washCost;
+    const totalCost = fuelCost + maintCost + washCost + otherCost;
     const maxVal = Math.max(1, ...bars.map((b) => b.val));
 
     const fmtCostVal = (amt) => {
@@ -4314,7 +4390,8 @@
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">주유비</div><div class="car-cost-pill-val">${formatKRW(fuelCost)}</div></div>
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">정비비</div><div class="car-cost-pill-val">${formatKRW(maintCost)}</div></div>
         <div class="car-cost-pill"><div class="car-cost-pill-lbl">세차비</div><div class="car-cost-pill-val">${formatKRW(washCost)}</div></div>
-        <div class="car-cost-pill total"><div class="car-cost-pill-lbl">총 합계</div><div class="car-cost-pill-val">${formatKRW(totalCost)}</div></div>
+        <div class="car-cost-pill wide-half"><div class="car-cost-pill-lbl">기타</div><div class="car-cost-pill-val">${formatKRW(otherCost)}</div></div>
+        <div class="car-cost-pill wide-half total"><div class="car-cost-pill-lbl">총 합계</div><div class="car-cost-pill-val">${formatKRW(totalCost)}</div></div>
       </div>
       ${bars.length === 0 || totalCost === 0 ? `
         <div style="text-align:center;color:var(--muted);font-size:12px;padding:18px 0;">이 기간의 차량 지출 내역이 없습니다.</div>
@@ -4475,6 +4552,19 @@
     document.getElementById('washModal').classList.remove('hidden');
   }
 
+  let editingOtherId = null;
+  function openOtherModal(id = null) {
+    editingOtherId = id;
+    const item = id ? (store.otherLogs || []).find((o) => o.id === id) : null;
+    document.getElementById('otherModalTitle').textContent = item ? '기타 지출 수정' : '기타 지출 등록';
+    document.getElementById('otherDateInput').value = item?.date || toDateKey(new Date());
+    document.getElementById('otherCostInput').value = item ? item.totalCost : '';
+    document.getElementById('otherTitleInput').value = item?.title || '';
+    document.getElementById('otherMemoInput').value = item?.memo || '';
+    document.getElementById('btnDeleteOther').classList.toggle('hidden', !item);
+    document.getElementById('otherModal').classList.remove('hidden');
+  }
+
   let editingAlertId = null;
   function openCustomAlertModal(id = null) {
     editingAlertId = id;
@@ -4554,6 +4644,14 @@
       }
       return;
     }
+    if (modalId === 'otherModal') {
+      const title = document.getElementById('otherTitleInput')?.value.trim();
+      const cost = Number(document.getElementById('otherCostInput')?.value) || 0;
+      if (title && cost > 0) {
+        document.getElementById('otherForm')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+      return;
+    }
     if (modalId === 'customAlertModal') {
       const title = document.getElementById('alertTitleInput')?.value.trim();
       const date = document.getElementById('alertDateInput')?.value;
@@ -4575,7 +4673,8 @@
       if (carSubTab === 'consumables') openConsumableModal(null);
       else if (carSubTab === 'fuel') openFuelModal(null);
       else if (carSubTab === 'maintenance') openMaintModal(null);
-      else openWashModal(null);
+      else if (carSubTab === 'wash') openWashModal(null);
+      else openOtherModal(null);
     });
     document.getElementById('btnCareAddAlert')?.addEventListener('click', () => openCustomAlertModal(null));
 
@@ -4764,6 +4863,46 @@
       document.getElementById('washModal').classList.add('hidden');
       renderAll();
       showToast('세차 이력을 삭제했습니다.');
+    });
+
+    // Other expense form (기타 지출)
+    document.querySelectorAll('.other-preset-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.getElementById('otherTitleInput').value = chip.dataset.otherTitle;
+      });
+    });
+    document.getElementById('otherForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const title = document.getElementById('otherTitleInput').value.trim();
+      const totalCost = Math.max(0, Number(document.getElementById('otherCostInput').value) || 0);
+      if (!title) return showToast('항목/내역명을 입력해 주세요.');
+      const date = document.getElementById('otherDateInput').value || toDateKey(new Date());
+      const existing = editingOtherId ? (store.otherLogs || []).find((o) => o.id === editingOtherId) : null;
+      const entry = {
+        id: editingOtherId || carUid('other'),
+        date,
+        title,
+        totalCost,
+        memo: document.getElementById('otherMemoInput').value.trim(),
+        createdAt: existing?.createdAt || Date.now()
+      };
+      if (editingOtherId) {
+        store.otherLogs = store.otherLogs.map((o) => (o.id === editingOtherId ? entry : o));
+      } else {
+        store.otherLogs.push(entry);
+      }
+      saveStore();
+      document.getElementById('otherModal').classList.add('hidden');
+      renderAll();
+      showToast('기타 지출을 저장했습니다.');
+    });
+    document.getElementById('btnDeleteOther')?.addEventListener('click', () => {
+      if (!editingOtherId || !confirm('이 기타 지출 내역을 삭제하시겠습니까?')) return;
+      store.otherLogs = store.otherLogs.filter((o) => o.id !== editingOtherId);
+      saveStore();
+      document.getElementById('otherModal').classList.add('hidden');
+      renderAll();
+      showToast('기타 지출을 삭제했습니다.');
     });
 
     // Custom alert form (알림 추가/수정)

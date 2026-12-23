@@ -1190,6 +1190,7 @@ button {
 .cal-index-tag.maint { background: rgba(245, 158, 11, 0.16); color: #d97706; }
 .cal-index-tag.wash { background: rgba(59, 130, 246, 0.14); color: #2563eb; }
 .cal-index-tag.cons { background: rgba(139, 92, 246, 0.14); color: #7c3aed; }
+.cal-index-tag.other { background: rgba(100, 116, 139, 0.16); color: #475569; }
 .cal-index-tag.alert { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
 
 .cal-cell.selected .cal-index-tag {
@@ -1950,8 +1951,8 @@ button {
 
 .car-subtabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
   padding: 4px;
   border-radius: 14px;
   background: var(--soft);
@@ -2284,6 +2285,7 @@ button {
 .timeline-icon.fuel { background: rgba(16, 185, 129, 0.12); }
 .timeline-icon.maint { background: rgba(245, 158, 11, 0.14); }
 .timeline-icon.wash { background: rgba(14, 165, 233, 0.14); }
+.timeline-icon.other { background: rgba(100, 116, 139, 0.16); }
 
 /* ==================== Car Cost Stats (나의 차량 유지비) ==================== */
 .car-cost-header {
@@ -2309,17 +2311,22 @@ button {
 
 .car-cost-summary-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 8px;
   margin-bottom: 12px;
 }
 
 .car-cost-pill {
+  grid-column: span 2;
   background: var(--soft);
   border-radius: 12px;
-  padding: 10px 12px;
+  padding: 10px 8px;
   text-align: center;
   min-width: 0;
+}
+
+.car-cost-pill.wide-half {
+  grid-column: span 3;
 }
 
 .car-cost-pill.total {
