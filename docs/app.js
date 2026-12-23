@@ -2357,22 +2357,91 @@
     }
   }
 
+  function isRecentDuplicateLog(list, cost, createdMs) {
+    return (list || []).some((x) => {
+      const sameCost = Math.abs(Number(x.totalCost || 0) - Number(cost || 0)) < 1;
+      const closeTime = Math.abs(Number(x.createdAt || 0) - Number(createdMs || Date.now())) <= 30 * 60 * 1000;
+      return sameCost && closeTime;
+    });
+  }
+
   function ingestHipassOtherLog(item) {
     if (!item || !item.id || Number(item.totalCost || 0) <= 0) return false;
-    if ((store.otherLogs || []).some((o) => o.id === item.id)) return false;
+    const cat = item.category || 'other';
+    const cost = Number(item.totalCost);
+    const createdAt = Number(item.createdAt || Date.now());
+    const date = item.date || toDateKey(new Date(createdAt));
+    const memo = item.memo || '결제 알림 자동 인식';
+
+    if (cat === 'fuel') {
+      if ((store.fuelLogs || []).some((f) => f.id === item.id) || isRecentDuplicateLog(store.fuelLogs, cost, createdAt)) return false;
+      store.fuelLogs.push({
+        id: item.id,
+        date,
+        stationName: item.title || '주유소',
+        totalCost: cost,
+        pricePerLiter: 0,
+        liters: 0,
+        odometer: getEffectiveCarOdometer(),
+        memo,
+        createdAt
+      });
+      saveStore();
+      renderAll();
+      showToast(`⛽ ${item.title || '주유'} ${formatKRW(cost)}이(가) 자동 기록되었습니다.`);
+      return true;
+    }
+
+    if (cat === 'maint') {
+      if ((store.maintenanceLogs || []).some((m) => m.id === item.id) || isRecentDuplicateLog(store.maintenanceLogs, cost, createdAt)) return false;
+      store.maintenanceLogs.push({
+        id: item.id,
+        date,
+        shopName: item.title || '정비소',
+        items: ['정비'],
+        totalCost: cost,
+        odometer: getEffectiveCarOdometer(),
+        memo,
+        createdAt
+      });
+      saveStore();
+      renderAll();
+      showToast(`🔧 ${item.title || '정비'} ${formatKRW(cost)}이(가) 자동 기록되었습니다.`);
+      return true;
+    }
+
+    if (cat === 'wash') {
+      if ((store.washLogs || []).some((w) => w.id === item.id) || isRecentDuplicateLog(store.washLogs, cost, createdAt)) return false;
+      store.washLogs.push({
+        id: item.id,
+        date,
+        shopName: item.title || '세차장',
+        items: ['세차'],
+        totalCost: cost,
+        odometer: getEffectiveCarOdometer(),
+        memo,
+        createdAt
+      });
+      saveStore();
+      renderAll();
+      showToast(`🫧 ${item.title || '세차'} ${formatKRW(cost)}이(가) 자동 기록되었습니다.`);
+      return true;
+    }
+
+    if ((store.otherLogs || []).some((o) => o.id === item.id) || isRecentDuplicateLog(store.otherLogs, cost, createdAt)) return false;
     store.otherLogs.push({
       id: item.id,
-      date: item.date || toDateKey(new Date()),
+      date,
       title: item.title || '통행료·하이패스',
-      totalCost: Number(item.totalCost),
-      memo: item.memo || '알림 자동 인식',
-      createdAt: Number(item.createdAt || Date.now())
+      totalCost: cost,
+      memo,
+      createdAt
     });
     saveStore();
     renderAll();
     const isParking = String(item.title || '').includes('주차');
-    const icon = isParking ? '🅿️' : '🛣️';
-    showToast(`${icon} ${item.title || '자동 지출'} ${formatKRW(item.totalCost)}이(가) 기타 지출에 자동 기록되었습니다.`);
+    const icon = isParking ? '🅿️' : String(item.title || '').includes('하이패스') ? '🛣️' : '🧾';
+    showToast(`${icon} ${item.title || '자동 지출'} ${formatKRW(cost)}이(가) 기타 지출에 자동 기록되었습니다.`);
     return true;
   }
 
