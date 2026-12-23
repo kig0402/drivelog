@@ -2341,11 +2341,57 @@
         updateLiveBannerUI();
       }
 
-      // Pull any trips recorded while the app was closed
+      // Pull any trips & hi-pass notifications recorded while the app was closed
+      np.addListener('hipassDetected', async (data) => {
+        if (data?.item) {
+          ingestHipassOtherLog(data.item);
+          if (typeof np.acknowledgePendingHipassLogs === 'function') {
+            await np.acknowledgePendingHipassLogs({ ids: [data.item.id] });
+          }
+        }
+      });
       await pullPendingNativeTrips();
+      await pullPendingNativeHipassLogs();
     } catch (e) {
       console.warn('[DriveLog] Native init warning:', e);
     }
+  }
+
+  function ingestHipassOtherLog(item) {
+    if (!item || !item.id || Number(item.totalCost || 0) <= 0) return false;
+    if ((store.otherLogs || []).some((o) => o.id === item.id)) return false;
+    store.otherLogs.push({
+      id: item.id,
+      date: item.date || toDateKey(new Date()),
+      title: item.title || '통행료·하이패스',
+      totalCost: Number(item.totalCost),
+      memo: item.memo || '알림 자동 인식',
+      createdAt: Number(item.createdAt || Date.now())
+    });
+    saveStore();
+    renderAll();
+    showToast(`🛣️ 하이패스 통행료 ${formatKRW(item.totalCost)}이(가) 기타 지출에 자동 기록되었습니다.`);
+    return true;
+  }
+
+  async function pullPendingNativeHipassLogs() {
+    const np = nativePlugin();
+    if (!np || typeof np.getPendingHipassLogs !== 'function') return;
+    try {
+      const res = await np.getPendingHipassLogs();
+      const items = Array.isArray(res?.items) ? res.items : [];
+      if (!items.length) return;
+      const ackIds = [];
+      items.forEach((it) => {
+        if (it?.id) {
+          ingestHipassOtherLog(it);
+          ackIds.push(it.id);
+        }
+      });
+      if (ackIds.length && typeof np.acknowledgePendingHipassLogs === 'function') {
+        await np.acknowledgePendingHipassLogs({ ids: ackIds });
+      }
+    } catch {}
   }
 
   async function pullPendingNativeTrips() {
@@ -2408,6 +2454,7 @@
       setBadge('permBt', false);
       setBadge('permNotif', false);
       setBadge('permBattery', false);
+      setBadge('permHipass', false);
       return;
     }
 
@@ -2418,6 +2465,7 @@
       setBadge('permBt', st.bluetoothConnect);
       setBadge('permNotif', st.postNotifications);
       setBadge('permBattery', st.batteryOptimizationIgnored);
+      setBadge('permHipass', Boolean(st.notificationListener));
     } catch {}
   }
 
@@ -3439,6 +3487,15 @@
       await np.requestBatteryOptimizationExemption();
       setTimeout(refreshPermissionsUI, 1500);
     });
+    document.getElementById('btnReqHipassPerm')?.addEventListener('click', async () => {
+      const np = nativePlugin();
+      if (!np || typeof np.openNotificationListenerSettings !== 'function') {
+        return showToast('최신 안드로이드 APK 앱에서 실행해 주세요.');
+      }
+      await np.openNotificationListenerSettings();
+      showToast('알림 접근 권한 화면에서 [드라이브로그]를 허용해 주세요.');
+      setTimeout(refreshPermissionsUI, 1500);
+    });
     document.querySelectorAll('.theme-opt-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         settings.themeMode = btn.dataset.themeOpt;
@@ -3545,6 +3602,7 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         pullPendingNativeTrips();
+        pullPendingNativeHipassLogs();
         enrichMissingTripAddresses();
       }
     });

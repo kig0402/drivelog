@@ -57,6 +57,7 @@ class DriveLogPlugin : Plugin() {
         val filter = IntentFilter().apply {
             addAction(DriveTrackingService.BROADCAST_TRIP_FINISHED)
             addAction(DriveTrackingService.BROADCAST_LIVE_UPDATE)
+            addAction(DriveNotificationListener.BROADCAST_HIPASS_DETECTED)
         }
         serviceEventReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -72,6 +73,12 @@ class DriveLogPlugin : Plugin() {
                     DriveTrackingService.BROADCAST_LIVE_UPDATE -> {
                         val snap = DriveTrackingService.getLiveSnapshot()
                         notifyListeners("liveUpdate", JSObject(snap.toString()))
+                    }
+                    DriveNotificationListener.BROADCAST_HIPASS_DETECTED -> {
+                        val raw = intent.getStringExtra(DriveNotificationListener.EXTRA_HIPASS_JSON)
+                        if (!raw.isNullOrBlank()) {
+                            notifyListeners("hipassDetected", JSObject().put("item", JSObject(raw)))
+                        }
                     }
                 }
             }
@@ -99,6 +106,7 @@ class DriveLogPlugin : Plugin() {
 
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryOptimizationIgnored = pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        val notificationListener = isNotificationListenerGranted(ctx)
 
         val ret = JSObject().apply {
             put("fineLocation", fineLocation)
@@ -106,9 +114,50 @@ class DriveLogPlugin : Plugin() {
             put("bluetoothConnect", btConnect)
             put("postNotifications", postNotifications)
             put("batteryOptimizationIgnored", batteryOptimizationIgnored)
+            put("notificationListener", notificationListener)
             put("sdkInt", Build.VERSION.SDK_INT)
         }
         call.resolve(ret)
+    }
+
+    private fun isNotificationListenerGranted(ctx: Context): Boolean {
+        val enabled = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: ""
+        return enabled.contains(ctx.packageName)
+    }
+
+    @PluginMethod
+    fun openNotificationListenerSettings(call: PluginCall) {
+        val act = activity
+        if (act == null) {
+            call.reject("Activity unavailable")
+            return
+        }
+        try {
+            act.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("Failed to open settings: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun getPendingHipassLogs(call: PluginCall) {
+        val arr = DrivePrefs.loadPendingHipass(context)
+        call.resolve(JSObject().put("items", JSArray(arr.toString())))
+    }
+
+    @PluginMethod
+    fun acknowledgePendingHipassLogs(call: PluginCall) {
+        val idsArray = call.getArray("ids")
+        val ids = mutableSetOf<String>()
+        if (idsArray != null) {
+            for (i in 0 until idsArray.length()) {
+                val id = idsArray.optString(i, "")
+                if (id.isNotBlank()) ids.add(id)
+            }
+        }
+        DrivePrefs.removePendingHipassByIds(context, ids)
+        call.resolve(JSObject().put("removed", ids.size))
     }
 
     @PluginMethod

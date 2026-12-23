@@ -16,9 +16,11 @@ object DrivePrefs {
     private const val KEY_FB_API_KEY = "fb_api_key"
     private const val KEY_FB_PROJECT_ID = "fb_project_id"
     private const val KEY_IS_TRACKING = "is_tracking_active"
+    private const val KEY_HIPASS_AUTO_ENABLED = "hipass_auto_enabled"
 
     private const val ACTIVE_TRIP_FILE = "drivelog_active_trip.json"
     private const val PENDING_TRIPS_FILE = "drivelog_pending_trips.json"
+    private const val PENDING_HIPASS_FILE = "drivelog_pending_hipass.json"
 
     private val fileLock = Any()
 
@@ -173,6 +175,64 @@ object DrivePrefs {
                     }
                 }
                 File(context.applicationContext.filesDir, PENDING_TRIPS_FILE)
+                    .writeText(next.toString(), Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun setHipassAutoEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_HIPASS_AUTO_ENABLED, enabled).apply()
+    }
+
+    fun isHipassAutoEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_HIPASS_AUTO_ENABLED, true)
+
+    fun appendPendingHipass(context: Context, item: JSONObject): Boolean {
+        synchronized(fileLock) {
+            return try {
+                val arr = loadPendingHipass(context)
+                val dedup = item.optString("dedupHash", "")
+                for (i in 0 until arr.length()) {
+                    val existing = arr.optJSONObject(i) ?: continue
+                    if (dedup.isNotBlank() && existing.optString("dedupHash", "") == dedup) {
+                        return false
+                    }
+                }
+                arr.put(item)
+                File(context.applicationContext.filesDir, PENDING_HIPASS_FILE)
+                    .writeText(arr.toString(), Charsets.UTF_8)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    fun loadPendingHipass(context: Context): JSONArray {
+        synchronized(fileLock) {
+            return try {
+                val f = File(context.applicationContext.filesDir, PENDING_HIPASS_FILE)
+                if (!f.exists()) JSONArray() else JSONArray(f.readText(Charsets.UTF_8))
+            } catch (_: Exception) {
+                JSONArray()
+            }
+        }
+    }
+
+    fun removePendingHipassByIds(context: Context, ids: Set<String>) {
+        if (ids.isEmpty()) return
+        synchronized(fileLock) {
+            try {
+                val arr = loadPendingHipass(context)
+                val next = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    if (!ids.contains(item.optString("id", ""))) {
+                        next.put(item)
+                    }
+                }
+                File(context.applicationContext.filesDir, PENDING_HIPASS_FILE)
                     .writeText(next.toString(), Charsets.UTF_8)
             } catch (_: Exception) {
             }
