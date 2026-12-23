@@ -30,15 +30,32 @@ class DriveNotificationListener : NotificationListenerService() {
         val combined = listOf(title, text, bigText).filter { it.isNotBlank() }.joinToString(" ")
         if (combined.isBlank()) return
 
-        // 신한카드(고속도로 통행료) / 하이패스 / 한국도로공사 키워드 확인
-        val hasKeyword = combined.contains("고속도로 통행료") ||
+        // 승인 취소/거절/실패 제외
+        if (combined.contains("취소") || combined.contains("거절") || combined.contains("실패")) return
+
+        // 1. 하이패스 / 고속도로 통행료 키워드 확인
+        val isHipass = combined.contains("고속도로 통행료") ||
             combined.contains("고속도로통행료") ||
             combined.contains("하이패스") ||
             combined.contains("한국도로공사")
-        if (!hasKeyword) return
 
-        // 승인 취소/거절/실패 제외
-        if (combined.contains("취소") || combined.contains("거절") || combined.contains("실패")) return
+        // 2. 공영주차장 / 지갑없는 주차장 결제 키워드 확인 (단순 입차 안내 오탐 방지)
+        val hasParkingKeyword = combined.contains("지갑없는 주차장") ||
+            combined.contains("지갑없는주차장") ||
+            combined.contains("공영주차장") ||
+            combined.contains("주차요금") ||
+            combined.contains("주차 요금") ||
+            combined.contains("주차정산") ||
+            combined.contains("주차 정산")
+        val hasPaymentAction = combined.contains("결제") ||
+            combined.contains("승인") ||
+            combined.contains("정산") ||
+            combined.contains("출차") ||
+            combined.contains("납부") ||
+            combined.contains("출금")
+        val isParking = !isHipass && hasParkingKeyword && hasPaymentAction
+
+        if (!isHipass && !isParking) return
 
         val matcher = AMOUNT_PATTERN.matcher(combined)
         if (!matcher.find()) return
@@ -48,16 +65,17 @@ class DriveNotificationListener : NotificationListenerService() {
 
         val postMs = if (sbn.postTime > 0) sbn.postTime else System.currentTimeMillis()
         val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(Date(postMs))
-        // 분 단위 + 금액으로 중복 알림 방지 해시 생성
         val minuteBucket = postMs / 60000L
-        val dedupHash = "${minuteBucket}_${amount}"
-        val id = "hipass_${postMs}_${amount}"
+        val kindPrefix = if (isParking) "parking" else "hipass"
+        val dedupHash = "${kindPrefix}_${minuteBucket}_${amount}"
+        val id = "${kindPrefix}_${postMs}_${amount}"
+        val entryTitle = if (isParking) "주차비" else "통행료·하이패스"
         val memoSnippet = if (combined.length > 80) combined.substring(0, 80) + "…" else combined
 
         val item = JSONObject().apply {
             put("id", id)
             put("date", dateStr)
-            put("title", "통행료·하이패스")
+            put("title", entryTitle)
             put("totalCost", amount)
             put("memo", "알림 자동 인식 · $memoSnippet")
             put("dedupHash", dedupHash)

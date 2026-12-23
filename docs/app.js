@@ -2370,7 +2370,9 @@
     });
     saveStore();
     renderAll();
-    showToast(`🛣️ 하이패스 통행료 ${formatKRW(item.totalCost)}이(가) 기타 지출에 자동 기록되었습니다.`);
+    const isParking = String(item.title || '').includes('주차');
+    const icon = isParking ? '🅿️' : '🛣️';
+    showToast(`${icon} ${item.title || '자동 지출'} ${formatKRW(item.totalCost)}이(가) 기타 지출에 자동 기록되었습니다.`);
     return true;
   }
 
