@@ -17,6 +17,13 @@ object DrivePrefs {
     private const val KEY_FB_PROJECT_ID = "fb_project_id"
     private const val KEY_IS_TRACKING = "is_tracking_active"
     private const val KEY_HIPASS_AUTO_ENABLED = "hipass_auto_enabled"
+    private const val KEY_WIDGET_TODAY_KM = "widget_today_km"
+    private const val KEY_WIDGET_TODAY_KEY = "widget_today_key"
+    private const val KEY_WIDGET_WEEK_KM = "widget_week_km"
+    private const val KEY_WIDGET_WEEK_KEY = "widget_week_key"
+    private const val KEY_WIDGET_MONTH_KM = "widget_month_km"
+    private const val KEY_WIDGET_MONTH_KEY = "widget_month_key"
+    private const val KEY_WIDGET_UPDATED_AT = "widget_updated_at"
 
     private const val ACTIVE_TRIP_FILE = "drivelog_active_trip.json"
     private const val PENDING_TRIPS_FILE = "drivelog_pending_trips.json"
@@ -237,5 +244,100 @@ object DrivePrefs {
             } catch (_: Exception) {
             }
         }
+    }
+
+    data class WidgetStats(
+        val todayKm: Double,
+        val weekKm: Double,
+        val monthKm: Double,
+        val updatedAt: Long
+    )
+
+    fun currentDateKey(cal: java.util.Calendar = java.util.Calendar.getInstance()): String {
+        val y = cal.get(java.util.Calendar.YEAR)
+        val m = cal.get(java.util.Calendar.MONTH) + 1
+        val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        return String.format(java.util.Locale.US, "%04d-%02d-%02d", y, m, d)
+    }
+
+    /** Monday-start week key (yyyy-MM-dd), matching docs/app.js getStatPeriodRange(). */
+    fun currentWeekKey(cal: java.util.Calendar = java.util.Calendar.getInstance()): String {
+        val c = cal.clone() as java.util.Calendar
+        val dow = c.get(java.util.Calendar.DAY_OF_WEEK) // Sun=1, Mon=2..Sat=7
+        val offsetFromMonday = (dow + 5) % 7 // Mon=0..Sun=6
+        c.add(java.util.Calendar.DAY_OF_MONTH, -offsetFromMonday)
+        return currentDateKey(c)
+    }
+
+    fun currentMonthKey(cal: java.util.Calendar = java.util.Calendar.getInstance()): String {
+        val y = cal.get(java.util.Calendar.YEAR)
+        val m = cal.get(java.util.Calendar.MONTH) + 1
+        return String.format(java.util.Locale.US, "%04d-%02d", y, m)
+    }
+
+    fun saveWidgetStats(
+        context: Context,
+        todayKm: Double,
+        weekKm: Double,
+        monthKm: Double,
+        todayKey: String = currentDateKey(),
+        weekKey: String = currentWeekKey(),
+        monthKey: String = currentMonthKey()
+    ) {
+        prefs(context).edit()
+            .putString(KEY_WIDGET_TODAY_KM, todayKm.coerceAtLeast(0.0).toString())
+            .putString(KEY_WIDGET_TODAY_KEY, todayKey)
+            .putString(KEY_WIDGET_WEEK_KM, weekKm.coerceAtLeast(0.0).toString())
+            .putString(KEY_WIDGET_WEEK_KEY, weekKey)
+            .putString(KEY_WIDGET_MONTH_KM, monthKm.coerceAtLeast(0.0).toString())
+            .putString(KEY_WIDGET_MONTH_KEY, monthKey)
+            .putLong(KEY_WIDGET_UPDATED_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun loadWidgetStats(context: Context): WidgetStats {
+        val p = prefs(context)
+        val nowToday = currentDateKey()
+        val nowWeek = currentWeekKey()
+        val nowMonth = currentMonthKey()
+
+        val savedTodayKey = p.getString(KEY_WIDGET_TODAY_KEY, "") ?: ""
+        val savedWeekKey = p.getString(KEY_WIDGET_WEEK_KEY, "") ?: ""
+        val savedMonthKey = p.getString(KEY_WIDGET_MONTH_KEY, "") ?: ""
+
+        val todayKm = if (savedTodayKey == nowToday) {
+            p.getString(KEY_WIDGET_TODAY_KM, "0")?.toDoubleOrNull() ?: 0.0
+        } else 0.0
+        val weekKm = if (savedWeekKey == nowWeek) {
+            p.getString(KEY_WIDGET_WEEK_KM, "0")?.toDoubleOrNull() ?: 0.0
+        } else 0.0
+        val monthKm = if (savedMonthKey == nowMonth) {
+            p.getString(KEY_WIDGET_MONTH_KM, "0")?.toDoubleOrNull() ?: 0.0
+        } else 0.0
+        val updatedAt = p.getLong(KEY_WIDGET_UPDATED_AT, 0L)
+
+        return WidgetStats(todayKm, weekKm, monthKm, updatedAt)
+    }
+
+    fun addTripDistanceToWidgetStats(context: Context, tripDateKey: String, distanceKm: Double) {
+        if (distanceKm <= 0.0) return
+        val cur = loadWidgetStats(context)
+        val nowToday = currentDateKey()
+        val nowWeek = currentWeekKey()
+        val nowMonth = currentMonthKey()
+
+        val nextToday = if (tripDateKey == nowToday) cur.todayKm + distanceKm else cur.todayKm
+        val nextWeek = if (tripDateKey >= nowWeek && tripDateKey <= nowToday) cur.weekKm + distanceKm else cur.weekKm
+        val nextMonth = if (tripDateKey.startsWith(nowMonth)) cur.monthKm + distanceKm else cur.monthKm
+
+        saveWidgetStats(
+            context = context,
+            todayKm = nextToday,
+            weekKm = nextWeek,
+            monthKm = nextMonth,
+            todayKey = nowToday,
+            weekKey = nowWeek,
+            monthKey = nowMonth
+        )
     }
 }

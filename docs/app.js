@@ -139,10 +139,50 @@
     }
   }
 
+  function computePeriodDistanceTotals() {
+    const now = new Date();
+    const todayKey = toDateKey(now);
+    const dayOfWeek = (now.getDay() + 6) % 7; // Mon=0..Sun=6
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+    const weekKey = toDateKey(monday);
+    const monthKey = todayKey.slice(0, 7);
+
+    let todayKm = 0;
+    let weekKm = 0;
+    let monthKm = 0;
+    const trips = Array.isArray(store.trips) ? store.trips : [];
+    for (const t of trips) {
+      const km = Number(t?.distanceKm || 0);
+      if (!Number.isFinite(km) || km <= 0) continue;
+      const d = String(t?.date || '');
+      if (!d) continue;
+      if (d === todayKey) todayKm += km;
+      if (d >= weekKey && d <= todayKey) weekKm += km;
+      if (d.startsWith(monthKey)) monthKm += km;
+    }
+    return {
+      todayKm: Math.round(todayKm * 100) / 100,
+      weekKm: Math.round(weekKm * 100) / 100,
+      monthKm: Math.round(monthKm * 100) / 100,
+      todayKey,
+      weekKey,
+      monthKey
+    };
+  }
+
+  function syncWidgetStatsToNative() {
+    const np = nativePlugin();
+    if (!np || typeof np.updateWidgetStats !== 'function') return;
+    try {
+      np.updateWidgetStats(computePeriodDistanceTotals());
+    } catch {}
+  }
+
   function saveStore(skipCloud = false) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
     } catch {}
+    syncWidgetStatsToNative();
     if (!skipCloud) scheduleFirebaseSync();
   }
 
@@ -5345,6 +5385,7 @@
   initFirebase();
   renderAll();
   initNativeBridge();
+  syncWidgetStatsToNative();
   enrichMissingTripAddresses();
 
   if ('serviceWorker' in navigator && window.location.protocol === 'https:') {

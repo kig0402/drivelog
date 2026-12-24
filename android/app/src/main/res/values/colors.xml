@@ -4,4 +4,11 @@
     <color name="colorPrimaryDark">#1B68E4</color>
     <color name="colorAccent">#2D7FF9</color>
     <color name="splashBackground">#FFFFFF</color>
+    <color name="widget_bg_fill">#F5FFFFFF</color>
+    <color name="widget_bg_stroke">#220F172A</color>
+    <color name="widget_divider">#1F0F172A</color>
+    <color name="widget_label">#64748B</color>
+    <color name="widget_text_primary">#0F172A</color>
+    <color name="widget_text_accent">#1D6EE8</color>
+    <color name="widget_unit">#64748B</color>
 </resources>

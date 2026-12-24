@@ -395,6 +395,28 @@ class DriveLogPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun updateWidgetStats(call: PluginCall) {
+        val todayKm = call.getDouble("todayKm") ?: 0.0
+        val weekKm = call.getDouble("weekKm") ?: 0.0
+        val monthKm = call.getDouble("monthKm") ?: 0.0
+        val todayKey = call.getString("todayKey") ?: DrivePrefs.currentDateKey()
+        val weekKey = call.getString("weekKey") ?: DrivePrefs.currentWeekKey()
+        val monthKey = call.getString("monthKey") ?: DrivePrefs.currentMonthKey()
+
+        DrivePrefs.saveWidgetStats(
+            context = context,
+            todayKm = todayKm,
+            weekKm = weekKm,
+            monthKm = monthKm,
+            todayKey = todayKey,
+            weekKey = weekKey,
+            monthKey = monthKey
+        )
+        DriveWidgetProvider.updateAll(context)
+        call.resolve(JSObject().put("updated", true))
+    }
+
+    @PluginMethod
     fun fetchOpinetGasPrice(call: PluginCall) {
         val lat = call.getDouble("lat")
         val lng = call.getDouble("lng")

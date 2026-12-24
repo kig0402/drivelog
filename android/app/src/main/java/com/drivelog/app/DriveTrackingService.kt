@@ -452,6 +452,12 @@ class DriveTrackingService : Service() {
             // 1. Persist immediately to local native pending queue
             DrivePrefs.appendPendingTrip(this, tripJson)
 
+            // 1b. Immediately reflect finished trip distance on the home screen widget
+            val tripDateKey = tripJson.optString("date", DrivePrefs.currentDateKey())
+            val tripDistKm = tripJson.optDouble("distanceKm", 0.0)
+            DrivePrefs.addTripDistanceToWidgetStats(this, tripDateKey, tripDistKm)
+            DriveWidgetProvider.updateAll(this)
+
             // 2. Notify WebView if open
             sendBroadcast(Intent(BROADCAST_TRIP_FINISHED).apply {
                 setPackage(packageName)
