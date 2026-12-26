@@ -3239,6 +3239,8 @@
   let fbReady = false;
   let fbApplyingRemote = false;
   let fbSaving = false;
+  let fbPendingPushAgain = false;
+  let fbLastPushStatus = '';
   let fbSyncTimer = null;
   let fbUnsubs = [];
   let fbSyncedTrips = new Map();
@@ -3263,6 +3265,42 @@
     const logsEmpty = ['fuelLogs', 'maintenanceLogs', 'washLogs', 'otherLogs', 'customAlerts']
       .every((k) => !Array.isArray(obj[k]) || obj[k].length === 0);
     return c.name === '내 자동차' && Number(c.odometer || 0) === 0 && logsEmpty;
+  }
+
+  function buildLocalCarPayloadObj() {
+    return {
+      car: store.car,
+      consumables: store.consumables || [],
+      fuelLogs: store.fuelLogs || [],
+      maintenanceLogs: store.maintenanceLogs || [],
+      washLogs: store.washLogs || [],
+      otherLogs: store.otherLogs || [],
+      customAlerts: store.customAlerts || []
+    };
+  }
+
+  // 원격 car 스냅샷이 로컬에서 방금 수정한 car 보다 오래된 경우 로컬 car 를 유지해야 한다
+  function shouldKeepLocalCarOverRemote(remoteCar) {
+    if (isDefaultEmptyCarObj(buildLocalCarPayloadObj())) return false;
+    const localUpdatedAt = Number(store.car?.updatedAt || 0);
+    const remoteUpdatedAt = Number(remoteCar?.updatedAt || 0);
+    return localUpdatedAt > remoteUpdatedAt;
+  }
+
+  function waitForCarSnapshotLoaded(timeoutMs = 4000) {
+    if (fbCarLoaded) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const startedAt = Date.now();
+      const timer = setInterval(() => {
+        if (fbCarLoaded) {
+          clearInterval(timer);
+          resolve(true);
+        } else if (Date.now() - startedAt >= timeoutMs) {
+          clearInterval(timer);
+          resolve(false);
+        }
+      }, 100);
+    });
   }
 
   function saveFbPendingDeleted() {
@@ -3300,93 +3338,99 @@
   }
 
   async function pushDiffToFirebase() {
-    if (!fbReady || !fbUser || fbSaving || !navigator.onLine) return;
-    fbSaving = true;
-    updateFirebaseUI('클라우드 저장 중...');
-    try {
-      const uRef = fbDb.collection('haru_users').doc(fbUser.uid);
-      const tripsCol = uRef.collection('drivelog_trips');
-      const metaRef = uRef.collection('drivelog_meta').doc('state');
-      const nowIso = new Date().toISOString();
-      const ops = [];
-
-      store.trips.forEach((trip) => {
-        if (String(trip.id).startsWith('demo-')) return;
-        const payload = JSON.stringify(trip);
-        if (fbSyncedTrips.get(trip.id) !== payload) {
-          ops.push({ type: 'set', ref: tripsCol.doc(fbDocId(trip.id)), data: { payload, updatedAt: nowIso } });
-          fbSyncedTrips.set(trip.id, payload);
-        }
-      });
-
-      fbPendingDeleted.forEach((id) => {
-        ops.push({ type: 'delete', ref: tripsCol.doc(fbDocId(id)) });
-        fbSyncedTrips.delete(id);
-      });
-
-      const metaObj = {
-        themeMode: settings.themeMode,
-        fontScale: settings.fontScale,
-        autoBtTracking: settings.autoBtTracking,
-        targetBtAddress: settings.targetBtAddress,
-        targetBtName: settings.targetBtName,
-        osrmEnabled: true,
-        careNotifEnabled: settings.careNotifEnabled !== false,
-        fuelStationAlertEnabled: settings.fuelStationAlertEnabled !== false,
-        opinetApiKey: settings.opinetApiKey || '',
-        placeAliases: settings.placeAliases || [],
-        placeTags: getPlaceTags()
-      };
-      const metaJson = JSON.stringify(metaObj);
-      if (fbMetaLoaded && metaJson !== fbSyncedMetaJson) {
-        ops.push({ type: 'set', ref: metaRef, data: { payload: metaJson, updatedAt: nowIso } });
-        fbSyncedMetaJson = metaJson;
-      }
-
-      const carRef = uRef.collection('drivelog_car').doc('state');
-      const carObj = {
-        car: store.car,
-        consumables: store.consumables || [],
-        fuelLogs: store.fuelLogs || [],
-        maintenanceLogs: store.maintenanceLogs || [],
-        washLogs: store.washLogs || [],
-        otherLogs: store.otherLogs || [],
-        customAlerts: store.customAlerts || []
-      };
-      const carJson = JSON.stringify(carObj);
-      if (fbCarLoaded && carJson !== fbSyncedCarJson) {
-        let prevCarObj = null;
-        try { prevCarObj = fbSyncedCarJson ? JSON.parse(fbSyncedCarJson) : null; } catch {}
-        if (hasMeaningfulCarData(prevCarObj) && isDefaultEmptyCarObj(carObj)) {
-          // 클라우드에 차량 데이터가 있는데 로컬이 빈 기본값이면 절대 덮어쓰지 않는다
-          console.warn('[DriveLog] Blocked empty default car data from overwriting cloud data.');
-        } else {
-          ops.push({ type: 'set', ref: carRef, data: { payload: carJson, updatedAt: nowIso } });
-          fbSyncedCarJson = carJson;
-        }
-      }
-
-      if (ops.length) {
-        for (let i = 0; i < ops.length; i += 400) {
-          const batch = fbDb.batch();
-          ops.slice(i, i + 400).forEach((op) => {
-            if (op.type === 'delete') batch.delete(op.ref);
-            else batch.set(op.ref, op.data);
-          });
-          await batch.commit();
-        }
-      }
-      fbPendingDeleted.clear();
-      saveFbPendingDeleted();
-      localStorage.removeItem(FB_PENDING_KEY);
-      updateFirebaseUI(`실시간 동기화됨 · ${fbUser.email}`);
-    } catch (e) {
-      console.error('[DriveLog] Firebase push failed:', e);
-      localStorage.setItem(FB_PENDING_KEY, '1');
-      updateFirebaseUI('동기화 재시도 대기 중');
-    } finally {
-      fbSaving = false;
+    if (!fbReady || !fbUser) return 'not-ready';
+    if (!navigator.onLine) return 'offline';
+    if (fbSaving) {
+      // 저장 도중 들어온 새 변경이나 '지금 동기화' 요청은 버리지 않고, 진행 중인 저장이 끝난 뒤 한 번 더 올린다
+      fbPendingPushAgain = true;
+      return 'queued';
     }
+    let status = 'ok';
+    do {
+      fbPendingPushAgain = false;
+      fbSaving = true;
+      updateFirebaseUI('클라우드 저장 중...');
+      status = 'ok';
+      try {
+        const uRef = fbDb.collection('haru_users').doc(fbUser.uid);
+        const tripsCol = uRef.collection('drivelog_trips');
+        const metaRef = uRef.collection('drivelog_meta').doc('state');
+        const nowIso = new Date().toISOString();
+        const ops = [];
+
+        store.trips.forEach((trip) => {
+          if (String(trip.id).startsWith('demo-')) return;
+          const payload = JSON.stringify(trip);
+          if (fbSyncedTrips.get(trip.id) !== payload) {
+            ops.push({ type: 'set', ref: tripsCol.doc(fbDocId(trip.id)), data: { payload, updatedAt: nowIso } });
+            fbSyncedTrips.set(trip.id, payload);
+          }
+        });
+
+        fbPendingDeleted.forEach((id) => {
+          ops.push({ type: 'delete', ref: tripsCol.doc(fbDocId(id)) });
+          fbSyncedTrips.delete(id);
+        });
+
+        const metaObj = {
+          themeMode: settings.themeMode,
+          fontScale: settings.fontScale,
+          autoBtTracking: settings.autoBtTracking,
+          targetBtAddress: settings.targetBtAddress,
+          targetBtName: settings.targetBtName,
+          osrmEnabled: true,
+          careNotifEnabled: settings.careNotifEnabled !== false,
+          fuelStationAlertEnabled: settings.fuelStationAlertEnabled !== false,
+          opinetApiKey: settings.opinetApiKey || '',
+          placeAliases: settings.placeAliases || [],
+          placeTags: getPlaceTags()
+        };
+        const metaJson = JSON.stringify(metaObj);
+        if (fbMetaLoaded && metaJson !== fbSyncedMetaJson) {
+          ops.push({ type: 'set', ref: metaRef, data: { payload: metaJson, updatedAt: nowIso } });
+          fbSyncedMetaJson = metaJson;
+        }
+
+        const carRef = uRef.collection('drivelog_car').doc('state');
+        const carObj = buildLocalCarPayloadObj();
+        const carJson = JSON.stringify(carObj);
+        if (fbCarLoaded && carJson !== fbSyncedCarJson) {
+          let prevCarObj = null;
+          try { prevCarObj = fbSyncedCarJson ? JSON.parse(fbSyncedCarJson) : null; } catch {}
+          if (hasMeaningfulCarData(prevCarObj) && isDefaultEmptyCarObj(carObj)) {
+            // 클라우드에 차량 데이터가 있는데 로컬이 빈 기본값이면 절대 덮어쓰지 않는다
+            console.warn('[DriveLog] Blocked empty default car data from overwriting cloud data.');
+          } else {
+            ops.push({ type: 'set', ref: carRef, data: { payload: carJson, updatedAt: nowIso } });
+            fbSyncedCarJson = carJson;
+          }
+        }
+
+        if (ops.length) {
+          for (let i = 0; i < ops.length; i += 400) {
+            const batch = fbDb.batch();
+            ops.slice(i, i + 400).forEach((op) => {
+              if (op.type === 'delete') batch.delete(op.ref);
+              else batch.set(op.ref, op.data);
+            });
+            await batch.commit();
+          }
+        }
+        fbPendingDeleted.clear();
+        saveFbPendingDeleted();
+        localStorage.removeItem(FB_PENDING_KEY);
+        updateFirebaseUI(`실시간 동기화됨 · ${fbUser.email}`);
+      } catch (e) {
+        console.error('[DriveLog] Firebase push failed:', e);
+        localStorage.setItem(FB_PENDING_KEY, '1');
+        updateFirebaseUI('동기화 재시도 대기 중');
+        status = 'error';
+      } finally {
+        fbSaving = false;
+      }
+      fbLastPushStatus = status;
+    } while (fbPendingPushAgain && navigator.onLine);
+    return status;
   }
 
   function startFirebaseRealtimeListeners() {
@@ -3501,10 +3545,15 @@
       const payload = doc.data()?.payload;
       fbCarLoaded = true;
       if (!payload || payload === fbSyncedCarJson) return;
+      let obj = null;
+      try { obj = JSON.parse(payload); } catch { return; }
+      if (!obj || typeof obj !== 'object') return;
+      // 원격 car 가 로컬에서 방금 수정한 car 보다 오래된 스냅샷이면 로컬 car 를 유지하고,
+      // fbSyncedCarJson 만 원격 값으로 맞춘 뒤 다음 push 에서 최신 로컬 car 가 올라가게 한다.
+      const keepLocalCar = shouldKeepLocalCarOverRemote(obj.car);
       fbApplyingRemote = true;
       try {
-        const obj = JSON.parse(payload);
-        if (obj.car) store.car = obj.car;
+        if (obj.car && !keepLocalCar) store.car = obj.car;
         if (Array.isArray(obj.consumables)) store.consumables = obj.consumables;
         if (Array.isArray(obj.fuelLogs)) store.fuelLogs = obj.fuelLogs;
         if (Array.isArray(obj.maintenanceLogs)) store.maintenanceLogs = obj.maintenanceLogs;
@@ -3517,6 +3566,10 @@
         renderAll();
       } catch {} finally {
         fbApplyingRemote = false;
+      }
+      if (keepLocalCar) {
+        console.info('[DriveLog] Kept newer local car profile over older remote snapshot; pushing local state.');
+        scheduleFirebaseSync();
       }
     });
 
@@ -4327,8 +4380,37 @@
       }
     });
     document.getElementById('btnFbSyncNow').addEventListener('click', async () => {
-      await pushDiffToFirebase();
-      showToast('클라우드 동기화가 완료되었습니다.');
+      if (!fbReady || !fbUser) {
+        showToast('Firebase 로그인 후 동기화할 수 있습니다.');
+        return;
+      }
+      if (!navigator.onLine) {
+        showToast('오프라인 상태여서 저장만 되었습니다.');
+        return;
+      }
+      clearTimeout(fbSyncTimer);
+      fbSyncTimer = null;
+      // 첫 car 스냅샷이 아직 도착하지 않았다면 updatedAt 비교가 끝난 뒤에 올려야 원격 옛 값으로 되돌아가지 않는다
+      if (!fbCarLoaded) {
+        const loaded = await waitForCarSnapshotLoaded(4000);
+        if (!loaded) {
+          showToast('클라우드 연결이 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.');
+          return;
+        }
+      }
+      let result = await pushDiffToFirebase();
+      if (result === 'queued') {
+        // 진행 중인 저장이 끝나면 재시도 큐가 자동으로 한 번 더 올린다
+        for (let i = 0; i < 60 && fbSaving; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        result = fbSaving ? 'queued' : (fbLastPushStatus || 'ok');
+      }
+      if (result === 'ok') showToast('클라우드 동기화가 완료되었습니다.');
+      else if (result === 'queued') showToast('동기화를 진행 중입니다. 잠시 후 자동으로 완료됩니다.');
+      else if (result === 'offline') showToast('오프라인 상태여서 저장만 되었습니다.');
+      else if (result === 'not-ready') showToast('Firebase 로그인 후 동기화할 수 있습니다.');
+      else showToast('동기화에 실패했습니다. 잠시 후 다시 시도해 주세요.');
     });
     document.getElementById('btnFbLogout').addEventListener('click', async () => {
       await fbAuth.signOut();
