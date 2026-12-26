@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drivelog-cache-v1.0.39';
+const CACHE_NAME = 'drivelog-cache-v1.0.40';
 const CORE_ASSETS = [
   './',
   './index.html',
