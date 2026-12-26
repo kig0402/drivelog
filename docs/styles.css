@@ -2410,3 +2410,264 @@ button {
   gap: 7px;
   margin-top: 8px;
 }
+
+/* ==================== Nearby Place Picker (장소명 수정 모달) ==================== */
+.nearby-pick-chip {
+  border-color: var(--blue);
+  background: var(--soft);
+  color: var(--blue);
+  font-weight: 800;
+}
+
+.nearby-pick-chip:active,
+.nearby-pick-chip.active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #ffffff;
+}
+
+.nearby-pick-chip[disabled] {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.nearby-place-panel {
+  margin: 0 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+  overflow: hidden;
+}
+
+.nearby-place-status {
+  padding: 9px 11px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.nearby-place-status.error {
+  color: var(--red);
+}
+
+.nearby-place-status:empty {
+  display: none;
+}
+
+.nearby-place-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 200px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--line);
+}
+
+.nearby-place-list:empty {
+  display: none;
+}
+
+.nearby-place-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 9px 11px;
+  text-align: left;
+  background: var(--paper);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  font-size: 13px;
+  color: var(--ink);
+  flex: none;
+}
+
+.nearby-place-item:last-child {
+  border-bottom: 0;
+}
+
+.nearby-place-item:active {
+  background: var(--soft);
+}
+
+.nearby-place-item.selected {
+  background: var(--soft);
+}
+
+.nearby-place-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nearby-place-name {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nearby-place-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nearby-place-dist {
+  flex: none;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+}
+
+.nearby-place-check {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--blue);
+  font-weight: 800;
+  font-size: 13px;
+}
+
+@keyframes nearbyPickedFlash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(45, 127, 249, 0.55);
+    border-color: var(--blue);
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(45, 127, 249, 0);
+    border-color: var(--blue);
+  }
+}
+
+#placeNameInput.nearby-picked {
+  animation: nearbyPickedFlash 0.9s ease-out;
+  border-color: var(--blue);
+}
+
+/* ==================== Settings: Frequently Visited Place Tags ==================== */
+.place-tag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.place-tag-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+
+.place-tag-item.editing {
+  flex-wrap: wrap;
+  background: var(--surface-alt);
+}
+
+.place-tag-preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.place-tag-empty {
+  padding: 9px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.place-tag-add-row,
+.place-tag-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.place-tag-add-row input,
+.place-tag-edit-row input {
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.place-tag-icon-input,
+.place-tag-edit-icon {
+  width: 44px;
+  flex: none;
+  text-align: center;
+  padding-left: 4px !important;
+  padding-right: 4px !important;
+}
+
+.place-tag-name-input,
+.place-tag-edit-name {
+  flex: 1;
+}
+
+.place-tag-add-row .btn-primary,
+.place-tag-edit-row .btn-soft,
+.place-tag-edit-row .btn-primary,
+.place-tag-item > .btn-soft {
+  flex: none;
+}
+
+.place-tag-emoji-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.emoji-pick-btn {
+  border: 1px solid var(--line);
+  background: var(--surface-alt);
+  border-radius: 8px;
+  padding: 3px 7px;
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.emoji-pick-btn:active {
+  background: var(--soft);
+  border-color: var(--blue);
+}
+
+.place-tag-error {
+  margin-top: 4px;
+  min-height: 15px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--red);
+}
+
+.place-tag-del {
+  color: var(--red);
+}

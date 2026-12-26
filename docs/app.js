@@ -19,6 +19,14 @@
 
   const FIXED_APK_DOWNLOAD_URL = 'https://github.com/kig0402/drivelog/releases/download/latest-apk/drivelog-debug.apk';
 
+  const DEFAULT_PLACE_TAGS = [
+    { icon: '🏠', label: '집' },
+    { icon: '🏢', label: '회사' },
+    { icon: '☕', label: '단골 카페' },
+    { icon: '🛒', label: '마트' },
+    { icon: '👨‍👩‍👧', label: '부모님 댁' }
+  ];
+
   const defaultSettings = {
     themeMode: 'system', // 'system' | 'light' | 'dark'
     fontScale: 1,        // 0.9 | 1 | 1.12 | 1.24
@@ -29,7 +37,8 @@
     careNotifEnabled: true,
     fuelStationAlertEnabled: true,
     opinetApiKey: '',
-    placeAliases: [] // [{ name, lat, lng }]
+    placeAliases: [], // [{ name, lat, lng }]
+    placeTags: DEFAULT_PLACE_TAGS.map((t) => ({ ...t })) // [{ icon, label }] 장소명 수정 모달의 자주 가는 장소 태그
   };
 
   function createDefaultConsumables(baseOdometer = 0, baseDate = toDateKey(new Date())) {
@@ -2099,6 +2108,177 @@
     refreshTripDetailModalIfOpen();
   }
 
+  // ==================== Place Tags (자주 가는 장소 태그) ====================
+  const PLACE_TAG_LABEL_MAX = 20;
+  let editingPlaceTagIndex = -1;
+
+  function cloneDefaultPlaceTags() {
+    return DEFAULT_PLACE_TAGS.map((t) => ({ icon: t.icon, label: t.label }));
+  }
+
+  function normalizePlaceTagIcon(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '📍';
+    try {
+      if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+        const first = new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(s)[Symbol.iterator]().next();
+        if (first && first.value && first.value.segment) return first.value.segment.slice(0, 20);
+      }
+    } catch {}
+    if (s.includes('\u200d')) return s.slice(0, 20);
+    return Array.from(s)[0] || '📍';
+  }
+
+  function getPlaceTags() {
+    const raw = Array.isArray(settings.placeTags) ? settings.placeTags : cloneDefaultPlaceTags();
+    const out = [];
+    raw.forEach((t) => {
+      if (!t || typeof t !== 'object') return;
+      const label = String(t.label || '').trim().replace(/\s+/g, ' ').slice(0, PLACE_TAG_LABEL_MAX);
+      if (!label) return;
+      out.push({ icon: normalizePlaceTagIcon(t.icon), label });
+    });
+    return out;
+  }
+
+  function placeTagLabelKey(label) {
+    return String(label || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function findPlaceTagDuplicate(label, excludeIndex = -1) {
+    const key = placeTagLabelKey(label);
+    return getPlaceTags().findIndex((t, i) => i !== excludeIndex && placeTagLabelKey(t.label) === key);
+  }
+
+  function renderPlaceAliasChips() {
+    const row = document.getElementById('placeAliasChipRow');
+    const pickBtn = document.getElementById('btnPickNearbyPlace');
+    if (!row || !pickBtn) return;
+    row.querySelectorAll('[data-alias]').forEach((el) => el.remove());
+    const frag = document.createDocumentFragment();
+    getPlaceTags().forEach((tag) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'alias-chip';
+      btn.dataset.alias = tag.label;
+      btn.textContent = `${tag.icon} ${tag.label}`;
+      frag.appendChild(btn);
+    });
+    row.insertBefore(frag, pickBtn);
+  }
+
+  function setPlaceTagError(msg) {
+    const el = document.getElementById('placeTagError');
+    if (el) el.textContent = msg || '';
+  }
+
+  function renderSettingsPlaceTags() {
+    const listEl = document.getElementById('settingsPlaceTagList');
+    if (!listEl) return;
+    const tags = getPlaceTags();
+    if (!tags.length) {
+      listEl.innerHTML = '<div class="place-tag-empty">등록된 장소 태그가 없습니다. 아래에서 추가하거나 ‘기본값 복원’을 눌러 보세요.</div>';
+      return;
+    }
+    if (editingPlaceTagIndex >= tags.length) editingPlaceTagIndex = -1;
+    listEl.innerHTML = tags.map((tag, idx) => {
+      if (idx === editingPlaceTagIndex) {
+        return `
+          <div class="place-tag-item editing" data-tag-row="${idx}">
+            <div class="place-tag-edit-row">
+              <input type="text" class="place-tag-edit-icon" data-tag-edit-icon="${idx}" value="${escapeHtml(tag.icon)}" maxlength="20" placeholder="📍" aria-label="이모지" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+              <input type="text" class="place-tag-edit-name" data-tag-edit-name="${idx}" value="${escapeHtml(tag.label)}" maxlength="20" placeholder="태그 이름" aria-label="태그 이름" autocomplete="off" />
+              <button type="button" class="btn-primary btn-sm" data-tag-save="${idx}">저장</button>
+              <button type="button" class="btn-soft btn-sm" data-tag-cancel="${idx}">취소</button>
+            </div>
+          </div>
+        `;
+      }
+      return `
+        <div class="place-tag-item" data-tag-row="${idx}">
+          <span class="place-tag-preview">${escapeHtml(tag.icon)} ${escapeHtml(tag.label)}</span>
+          <button type="button" class="btn-soft btn-sm" data-tag-edit="${idx}">수정</button>
+          <button type="button" class="btn-soft btn-sm place-tag-del" data-tag-del="${idx}">삭제</button>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function persistPlaceTags(tags) {
+    settings.placeTags = tags.map((t) => ({ icon: t.icon, label: t.label }));
+    saveSettings();
+    renderSettingsPlaceTags();
+    renderPlaceAliasChips();
+  }
+
+  function addPlaceTagFromSettings() {
+    const iconInput = document.getElementById('placeTagIconInput');
+    const nameInput = document.getElementById('placeTagNameInput');
+    const label = String(nameInput?.value || '').trim().replace(/\s+/g, ' ').slice(0, PLACE_TAG_LABEL_MAX);
+    if (!label) {
+      setPlaceTagError('태그 이름을 입력해 주세요.');
+      nameInput?.focus();
+      return;
+    }
+    if (findPlaceTagDuplicate(label) >= 0) {
+      setPlaceTagError('같은 이름의 태그가 이미 있습니다.');
+      nameInput?.focus();
+      return;
+    }
+    const tags = getPlaceTags();
+    if (tags.length >= 20) {
+      setPlaceTagError('태그는 최대 20개까지 등록할 수 있습니다.');
+      return;
+    }
+    tags.push({ icon: normalizePlaceTagIcon(iconInput?.value), label });
+    persistPlaceTags(tags);
+    if (iconInput) iconInput.value = '';
+    if (nameInput) nameInput.value = '';
+    setPlaceTagError('');
+    showToast(`'${label}' 태그를 추가했습니다.`);
+  }
+
+  function savePlaceTagEdit(index) {
+    const iconInput = document.querySelector(`[data-tag-edit-icon="${index}"]`);
+    const nameInput = document.querySelector(`[data-tag-edit-name="${index}"]`);
+    const label = String(nameInput?.value || '').trim().replace(/\s+/g, ' ').slice(0, PLACE_TAG_LABEL_MAX);
+    if (!label) {
+      setPlaceTagError('태그 이름을 입력해 주세요.');
+      nameInput?.focus();
+      return;
+    }
+    if (findPlaceTagDuplicate(label, index) >= 0) {
+      setPlaceTagError('같은 이름의 태그가 이미 있습니다.');
+      nameInput?.focus();
+      return;
+    }
+    const tags = getPlaceTags();
+    if (!tags[index]) return;
+    tags[index] = { icon: normalizePlaceTagIcon(iconInput?.value), label };
+    editingPlaceTagIndex = -1;
+    persistPlaceTags(tags);
+    setPlaceTagError('');
+    showToast(`'${label}' 태그를 수정했습니다.`);
+  }
+
+  function deletePlaceTag(index) {
+    const tags = getPlaceTags();
+    if (!tags[index]) return;
+    const removed = tags.splice(index, 1)[0];
+    if (editingPlaceTagIndex === index) editingPlaceTagIndex = -1;
+    else if (editingPlaceTagIndex > index) editingPlaceTagIndex--;
+    persistPlaceTags(tags);
+    setPlaceTagError('');
+    showToast(`'${removed.label}' 태그를 삭제했습니다.`);
+  }
+
+  function resetPlaceTagsToDefault() {
+    editingPlaceTagIndex = -1;
+    persistPlaceTags(cloneDefaultPlaceTags());
+    setPlaceTagError('');
+    showToast('자주 가는 장소 태그를 기본값으로 되돌렸습니다.');
+  }
+
   // ==================== Place Alias Editor Modal ====================
   let editingPlaceCtx = null; // { tripId, field: 'origin' | 'destination' }
 
@@ -2115,8 +2295,356 @@
     document.getElementById('placeEditOrigAddr').textContent =
       `원래 주소: ${(isOrigin ? trip.originAddress : trip.destinationAddress) || '주소 정보 없음'}`;
     document.getElementById('placeNameInput').value = (isOrigin ? trip.originName : trip.destinationName) || '';
+    document.getElementById('placeNameInput').classList.remove('nearby-picked');
+    renderPlaceAliasChips();
+    resetNearbyPlacePicker();
     document.getElementById('placeEditModal').classList.remove('hidden');
     setTimeout(() => document.getElementById('placeNameInput').focus(), 60);
+  }
+
+  // ==================== Nearby Business Picker (📍 현재 위치) ====================
+  const NEARBY_PLACE_CATEGORIES = [
+    { code: 'FD6', label: '음식점' },
+    { code: 'CE7', label: '카페' },
+    { code: 'CS2', label: '편의점' },
+    { code: 'MT1', label: '마트' },
+    { code: 'OL7', label: '주유소' },
+    { code: 'PK6', label: '주차장' },
+    { code: 'CT1', label: '문화시설' },
+    { code: 'AT4', label: '관광명소' },
+    { code: 'AD5', label: '숙박' },
+    { code: 'HP8', label: '병원' },
+    { code: 'PM9', label: '약국' },
+    { code: 'SC4', label: '학교' },
+    { code: 'PO3', label: '공공기관' },
+    { code: 'BK9', label: '은행' },
+    { code: 'SW8', label: '지하철역' }
+  ];
+  const NEARBY_PLACE_RADIUS_FIRST = 150;
+  const NEARBY_PLACE_RADIUS_EXPANDED = 300;
+  const NEARBY_PLACE_MAX_ITEMS = 20;
+  let nearbyPlaceSearchSeq = 0;
+  let nearbyPlaceResults = [];
+
+  function resetNearbyPlacePicker() {
+    nearbyPlaceSearchSeq++;
+    nearbyPlaceResults = [];
+    const panel = document.getElementById('nearbyPlacePanel');
+    const listEl = document.getElementById('nearbyPlaceList');
+    const statusEl = document.getElementById('nearbyPlaceStatus');
+    const btn = document.getElementById('btnPickNearbyPlace');
+    if (panel) panel.classList.add('hidden');
+    if (listEl) {
+      listEl.innerHTML = '';
+      listEl.scrollTop = 0;
+    }
+    if (statusEl) {
+      statusEl.textContent = '';
+      statusEl.classList.remove('error');
+    }
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('active');
+      btn.textContent = '📍 현재 위치';
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function formatNearbyDistance(m) {
+    const d = Number(m);
+    if (!Number.isFinite(d) || d < 0) return '';
+    if (d < 1000) return `${Math.round(d)}m`;
+    return `${(d / 1000).toFixed(1)}km`;
+  }
+
+  function shortKakaoCategoryName(categoryName) {
+    const parts = String(categoryName || '').split('>').map((s) => s.trim()).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : '';
+  }
+
+  function isUsefulBuildingName(name) {
+    const n = String(name || '').trim();
+    if (n.length < 2) return false;
+    // 'A동', '101동', '3층'처럼 건물 번호만 있는 이름은 상호 후보에서 제외
+    if (/^[0-9A-Za-z가-힣]{1,3}(동|호|층|관)$/.test(n)) return false;
+    if (/^\d+$/.test(n)) return false;
+    return true;
+  }
+
+  function getTripAnchorCoords(trip, field) {
+    if (!trip || !Array.isArray(trip.points) || !trip.points.length) return null;
+    const raw = field === 'origin' ? trip.points[0] : trip.points[trip.points.length - 1];
+    const pair = window.DriveGpsFilter?.normalizeCoords ? window.DriveGpsFilter.normalizeCoords([raw])[0] : null;
+    return pair ? { lat: pair[0], lng: pair[1] } : null;
+  }
+
+  function getCurrentGpsCoords(timeoutMs = 9000) {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) return resolve(null);
+      let settled = false;
+      let guard = null;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (guard) clearTimeout(guard);
+        resolve(val);
+      };
+      guard = setTimeout(() => done(null), timeoutMs + 1000);
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const lat = Number(pos?.coords?.latitude);
+            const lng = Number(pos?.coords?.longitude);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) done({ lat, lng, accuracy: Number(pos.coords.accuracy) || 0 });
+            else done(null);
+          },
+          () => done(null),
+          { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 30000 }
+        );
+      } catch {
+        done(null);
+      }
+    });
+  }
+
+  function kakaoCollectCategoryPlaces(places, code, loc, radius, size = 5) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let guard = null;
+      const done = (arr) => {
+        if (settled) return;
+        settled = true;
+        if (guard) clearTimeout(guard);
+        resolve(arr);
+      };
+      guard = setTimeout(() => done([]), 4500);
+      try {
+        places.categorySearch(
+          code,
+          (data, status) => {
+            if (status === window.kakao.maps.services.Status.OK && Array.isArray(data)) done(data);
+            else done([]);
+          },
+          { location: loc, radius, size, sort: window.kakao.maps.services.SortBy.DISTANCE }
+        );
+      } catch {
+        done([]);
+      }
+    });
+  }
+
+  function kakaoBuildingNameNear(lat, lng) {
+    return new Promise((resolve) => {
+      if (!kakaoGeocoder || !window.kakao?.maps?.services) return resolve(null);
+      let settled = false;
+      let guard = null;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (guard) clearTimeout(guard);
+        resolve(val);
+      };
+      guard = setTimeout(() => done(null), 3500);
+      try {
+        kakaoGeocoder.coord2Address(lng, lat, (result, status) => {
+          if (status === window.kakao.maps.services.Status.OK && result?.[0]) {
+            const bld = String(result[0].road_address?.building_name || '').trim();
+            done(bld ? { place_name: bld, category: '건물명', categoryName: '' } : null);
+          } else {
+            done(null);
+          }
+        });
+      } catch {
+        done(null);
+      }
+    });
+  }
+
+  async function collectNearbyPlaces(lat, lng, radius) {
+    if (!window.kakao?.maps?.services) return [];
+    const places = kakaoPlaces || new window.kakao.maps.services.Places();
+    const loc = new window.kakao.maps.LatLng(lat, lng);
+    const batches = await Promise.all(
+      NEARBY_PLACE_CATEGORIES.map((cat) =>
+        kakaoCollectCategoryPlaces(places, cat.code, loc, radius, 5).then((rows) =>
+          rows.map((row, idx) => ({
+            id: String(row.id || ''),
+            place_name: String(row.place_name || '').trim(),
+            category: cat.label,
+            categoryName: shortKakaoCategoryName(row.category_name),
+            distance: Number(row.distance) || 0,
+            order: idx
+          }))
+        )
+      )
+    );
+    const merged = new Map();
+    batches.flat().forEach((item) => {
+      if (!item.place_name) return;
+      const key = item.id || item.place_name.replace(/\s+/g, ' ').toLowerCase();
+      const prev = merged.get(key);
+      if (!prev || item.distance < prev.distance) {
+        merged.set(key, item);
+      }
+    });
+    return Array.from(merged.values()).sort((a, b) => a.distance - b.distance || a.order - b.order);
+  }
+
+  function renderNearbyPlaceList() {
+    const listEl = document.getElementById('nearbyPlaceList');
+    if (!listEl) return;
+    listEl.innerHTML = nearbyPlaceResults.map((item, idx) => {
+      const metaParts = [item.category];
+      if (item.categoryName && item.categoryName !== item.category) metaParts.push(item.categoryName);
+      const distLabel = item.category === '건물명' ? '건물' : formatNearbyDistance(item.distance);
+      return `
+        <button type="button" class="nearby-place-item" role="option" aria-selected="false" data-nearby-idx="${idx}">
+          <span class="nearby-place-main">
+            <span class="nearby-place-name">${escapeHtml(item.place_name)}</span>
+            <span class="nearby-place-meta">${escapeHtml(metaParts.filter(Boolean).join(' · '))}</span>
+          </span>
+          <span class="nearby-place-dist">${escapeHtml(distLabel)}</span>
+          <span class="nearby-place-check" aria-hidden="true"></span>
+        </button>
+      `;
+    }).join('');
+    listEl.querySelectorAll('[data-nearby-idx]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const item = nearbyPlaceResults[Number(el.dataset.nearbyIdx)];
+        if (!item) return;
+        applyNearbyPlaceSelection(item.place_name, el);
+      });
+    });
+  }
+
+  function applyNearbyPlaceSelection(placeName, itemEl) {
+    const input = document.getElementById('placeNameInput');
+    if (!input) return;
+    input.value = placeName;
+    input.classList.remove('nearby-picked');
+    void input.offsetWidth;
+    input.classList.add('nearby-picked');
+    setTimeout(() => input.classList.remove('nearby-picked'), 1400);
+    document.querySelectorAll('#nearbyPlaceList .nearby-place-item').forEach((el) => {
+      const selected = el === itemEl;
+      el.classList.toggle('selected', selected);
+      el.setAttribute('aria-selected', selected ? 'true' : 'false');
+      const check = el.querySelector('.nearby-place-check');
+      if (check) check.textContent = selected ? '✓' : '';
+    });
+    showToast(`'${placeName}' 입력했습니다. 저장을 눌러 확정하세요.`);
+  }
+
+  async function pickNearbyPlacesForModal() {
+    if (!editingPlaceCtx) return;
+    const trip = store.trips.find((t) => t.id === editingPlaceCtx.tripId);
+    if (!trip) return;
+    const field = editingPlaceCtx.field;
+    const fieldLabel = field === 'origin' ? '출발지' : '도착지';
+    const btn = document.getElementById('btnPickNearbyPlace');
+    const panel = document.getElementById('nearbyPlacePanel');
+    const statusEl = document.getElementById('nearbyPlaceStatus');
+    const listEl = document.getElementById('nearbyPlaceList');
+    if (!btn || !panel || !statusEl || !listEl) return;
+
+    const seq = ++nearbyPlaceSearchSeq;
+    const isStale = () => seq !== nearbyPlaceSearchSeq || document.getElementById('placeEditModal')?.classList.contains('hidden');
+    const setStatus = (text, isError = false) => {
+      if (isStale()) return;
+      statusEl.textContent = text;
+      statusEl.classList.toggle('error', isError);
+    };
+    const finishLoading = () => {
+      if (isStale()) return;
+      btn.disabled = false;
+      btn.classList.remove('active');
+      btn.textContent = '📍 현재 위치';
+    };
+
+    nearbyPlaceResults = [];
+    listEl.innerHTML = '';
+    listEl.scrollTop = 0;
+    panel.classList.remove('hidden');
+    btn.disabled = true;
+    btn.classList.add('active');
+    btn.textContent = '📍 찾는 중…';
+    btn.setAttribute('aria-expanded', 'true');
+    statusEl.classList.remove('error');
+    statusEl.textContent = '현재 위치를 확인하는 중…';
+
+    // 1) 현재 GPS 좌표 (실패하면 이 기록의 출발지/도착지 좌표로 폴백)
+    const gps = await getCurrentGpsCoords(9000);
+    if (isStale()) return;
+    let coords = gps;
+    let usedFallback = false;
+    if (!coords) {
+      coords = getTripAnchorCoords(trip, field);
+      usedFallback = !!coords;
+    }
+    if (!coords) {
+      setStatus('현재 위치를 가져올 수 없어요. 위치 권한을 허용했는지 확인하거나 상호를 직접 입력해 주세요.', true);
+      finishLoading();
+      return;
+    }
+
+    setStatus(
+      usedFallback
+        ? `현재 위치를 가져오지 못해 이 기록의 ${fieldLabel} 좌표 주변에서 상호를 찾는 중…`
+        : '주변 상호를 찾는 중…'
+    );
+
+    // 2) Kakao Places 주변 상호 수집
+    await initKakaoSdk();
+    if (isStale()) return;
+    if (!window.kakao?.maps?.services) {
+      setStatus('지도 서비스(Kakao)를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 앱을 새로고침해 다시 시도해 주세요.', true);
+      finishLoading();
+      return;
+    }
+
+    let radius = NEARBY_PLACE_RADIUS_FIRST;
+    let results = await collectNearbyPlaces(coords.lat, coords.lng, radius);
+    if (isStale()) return;
+
+    // 반경 150m 결과가 너무 적으면 300m로 한 번 확장
+    if (results.length < 4) {
+      radius = NEARBY_PLACE_RADIUS_EXPANDED;
+      const expanded = await collectNearbyPlaces(coords.lat, coords.lng, radius);
+      if (isStale()) return;
+      const seen = new Set(results.map((item) => item.id || item.place_name));
+      expanded.forEach((item) => {
+        if (!seen.has(item.id || item.place_name)) results.push(item);
+      });
+      results.sort((a, b) => a.distance - b.distance);
+    }
+
+    // 3) 도로명주소 건물명도 있으면 후보에 추가
+    const building = await kakaoBuildingNameNear(coords.lat, coords.lng);
+    if (isStale()) return;
+    if (building && isUsefulBuildingName(building.place_name) && !results.some((item) => item.place_name === building.place_name)) {
+      results.unshift({
+        id: 'building-name',
+        place_name: building.place_name,
+        category: '건물명',
+        categoryName: '',
+        distance: 0
+      });
+    }
+
+    results = results.slice(0, NEARBY_PLACE_MAX_ITEMS);
+    if (!results.length) {
+      setStatus(`${usedFallback ? `이 기록의 ${fieldLabel} 좌표` : '현재 위치'} 주변 ${radius}m 안에서 상호를 찾지 못했어요. 상호를 직접 입력해 주세요.`, true);
+      finishLoading();
+      return;
+    }
+
+    nearbyPlaceResults = results;
+    statusEl.classList.remove('error');
+    statusEl.textContent = usedFallback
+      ? `현재 위치를 가져오지 못해 이 기록의 ${fieldLabel} 좌표 기준으로 찾았어요 (반경 ${radius}m). 누르면 입력창에 채워집니다.`
+      : `현재 위치 주변 상호 ${results.length}곳 (반경 ${radius}m). 누르면 입력창에 채워집니다.`;
+    renderNearbyPlaceList();
+    finishLoading();
   }
 
   function savePlaceEdit(clearToOriginal = false) {
@@ -2143,6 +2671,7 @@
     }
 
     saveStore();
+    resetNearbyPlacePicker();
     document.getElementById('placeEditModal').classList.add('hidden');
     editingPlaceCtx = null;
     renderAll();
@@ -2539,6 +3068,9 @@
     document.getElementById('btDeviceList').classList.add('hidden');
     document.getElementById('btnLoadPairedBt').textContent = '페어링 목록';
     renderSettingsCustomAlerts();
+    editingPlaceTagIndex = -1;
+    setPlaceTagError('');
+    renderSettingsPlaceTags();
     applyTheme();
     applyFontScale();
     document.getElementById('settingsModal').classList.remove('hidden');
@@ -2671,6 +3203,8 @@
           settings = Object.assign(settings, parsed.settings);
           saveSettings();
           applyTheme();
+          renderPlaceAliasChips();
+          renderSettingsPlaceTags();
         }
         saveStore();
         renderAll();
@@ -2781,7 +3315,8 @@
         careNotifEnabled: settings.careNotifEnabled !== false,
         fuelStationAlertEnabled: settings.fuelStationAlertEnabled !== false,
         opinetApiKey: settings.opinetApiKey || '',
-        placeAliases: settings.placeAliases || []
+        placeAliases: settings.placeAliases || [],
+        placeTags: getPlaceTags()
       };
       const metaJson = JSON.stringify(metaObj);
       if (metaJson !== fbSyncedMetaJson) {
@@ -2889,6 +3424,8 @@
         saveSettings(true);
         applyTheme();
         applyFontScale();
+        renderPlaceAliasChips();
+        renderSettingsPlaceTags();
       } catch {} finally {
         fbApplyingRemote = false;
       }
@@ -3662,11 +4199,62 @@
     // Car Log, Care Alerts & Car Cost Stats bindings
     bindCarAndCareEvents();
 
-    // Place alias edit modal
-    document.querySelectorAll('.alias-chip').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        document.getElementById('placeNameInput').value = chip.dataset.alias;
-      });
+    // Place alias edit modal (chips are rendered dynamically from settings.placeTags)
+    renderPlaceAliasChips();
+    document.getElementById('placeAliasChipRow')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-alias]');
+      if (!chip) return;
+      document.getElementById('placeNameInput').value = chip.dataset.alias;
+    });
+    document.getElementById('btnPickNearbyPlace')?.addEventListener('click', pickNearbyPlacesForModal);
+
+    // Settings: frequently visited place tag manager
+    document.getElementById('btnAddPlaceTag')?.addEventListener('click', addPlaceTagFromSettings);
+    document.getElementById('placeTagNameInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addPlaceTagFromSettings();
+      }
+    });
+    document.getElementById('btnResetPlaceTags')?.addEventListener('click', resetPlaceTagsToDefault);
+    document.getElementById('placeTagEmojiRow')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-emoji]');
+      if (!btn) return;
+      const iconInput = document.getElementById('placeTagIconInput');
+      if (iconInput) iconInput.value = btn.dataset.emoji;
+    });
+    document.getElementById('settingsPlaceTagList')?.addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-tag-edit]');
+      if (editBtn) {
+        editingPlaceTagIndex = Number(editBtn.dataset.tagEdit);
+        setPlaceTagError('');
+        renderSettingsPlaceTags();
+        document.querySelector(`[data-tag-edit-name="${editingPlaceTagIndex}"]`)?.focus();
+        return;
+      }
+      const delBtn = e.target.closest('[data-tag-del]');
+      if (delBtn) {
+        deletePlaceTag(Number(delBtn.dataset.tagDel));
+        return;
+      }
+      const saveBtn = e.target.closest('[data-tag-save]');
+      if (saveBtn) {
+        savePlaceTagEdit(Number(saveBtn.dataset.tagSave));
+        return;
+      }
+      const cancelBtn = e.target.closest('[data-tag-cancel]');
+      if (cancelBtn) {
+        editingPlaceTagIndex = -1;
+        setPlaceTagError('');
+        renderSettingsPlaceTags();
+      }
+    });
+    document.getElementById('settingsPlaceTagList')?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const nameInput = e.target.closest('[data-tag-edit-name]');
+      if (!nameInput) return;
+      e.preventDefault();
+      savePlaceTagEdit(Number(nameInput.dataset.tagEditName));
     });
     document.getElementById('placeEditForm').addEventListener('submit', (e) => {
       e.preventDefault();
