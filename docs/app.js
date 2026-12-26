@@ -3244,7 +3244,26 @@
   let fbSyncedTrips = new Map();
   let fbSyncedMetaJson = '';
   let fbSyncedCarJson = '';
+  // Firestore 첫 스냅샷이 도착하기 전에는 절대 meta/car 를 덮어쓰지 않는다(레이스 컨디션 방지)
+  let fbMetaLoaded = false;
+  let fbCarLoaded = false;
   let fbPendingDeleted = new Set(loadJSON(FB_DELETED_KEY, []));
+
+  function hasMeaningfulCarData(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    const c = obj.car || {};
+    if (Number(c.odometer) > 0) return true;
+    return ['fuelLogs', 'maintenanceLogs', 'washLogs', 'otherLogs', 'customAlerts']
+      .some((k) => Array.isArray(obj[k]) && obj[k].length > 0);
+  }
+
+  function isDefaultEmptyCarObj(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    const c = obj.car || {};
+    const logsEmpty = ['fuelLogs', 'maintenanceLogs', 'washLogs', 'otherLogs', 'customAlerts']
+      .every((k) => !Array.isArray(obj[k]) || obj[k].length === 0);
+    return c.name === '내 자동차' && Number(c.odometer || 0) === 0 && logsEmpty;
+  }
 
   function saveFbPendingDeleted() {
     try { localStorage.setItem(FB_DELETED_KEY, JSON.stringify(Array.from(fbPendingDeleted))); } catch {}
@@ -3319,7 +3338,7 @@
         placeTags: getPlaceTags()
       };
       const metaJson = JSON.stringify(metaObj);
-      if (metaJson !== fbSyncedMetaJson) {
+      if (fbMetaLoaded && metaJson !== fbSyncedMetaJson) {
         ops.push({ type: 'set', ref: metaRef, data: { payload: metaJson, updatedAt: nowIso } });
         fbSyncedMetaJson = metaJson;
       }
@@ -3335,9 +3354,16 @@
         customAlerts: store.customAlerts || []
       };
       const carJson = JSON.stringify(carObj);
-      if (carJson !== fbSyncedCarJson) {
-        ops.push({ type: 'set', ref: carRef, data: { payload: carJson, updatedAt: nowIso } });
-        fbSyncedCarJson = carJson;
+      if (fbCarLoaded && carJson !== fbSyncedCarJson) {
+        let prevCarObj = null;
+        try { prevCarObj = fbSyncedCarJson ? JSON.parse(fbSyncedCarJson) : null; } catch {}
+        if (hasMeaningfulCarData(prevCarObj) && isDefaultEmptyCarObj(carObj)) {
+          // 클라우드에 차량 데이터가 있는데 로컬이 빈 기본값이면 절대 덮어쓰지 않는다
+          console.warn('[DriveLog] Blocked empty default car data from overwriting cloud data.');
+        } else {
+          ops.push({ type: 'set', ref: carRef, data: { payload: carJson, updatedAt: nowIso } });
+          fbSyncedCarJson = carJson;
+        }
       }
 
       if (ops.length) {
@@ -3366,6 +3392,8 @@
   function startFirebaseRealtimeListeners() {
     fbUnsubs.forEach((fn) => { try { fn(); } catch {} });
     fbUnsubs = [];
+    fbMetaLoaded = false;
+    fbCarLoaded = false;
     if (!fbDb || !fbUser) return;
 
     const uRef = fbDb.collection('haru_users').doc(fbUser.uid);
@@ -3413,6 +3441,7 @@
 
     // 2. Dedicated drivelog_meta listener
     const unsubMeta = uRef.collection('drivelog_meta').doc('state').onSnapshot((doc) => {
+      fbMetaLoaded = true;
       if (!doc.exists) return;
       const payload = doc.data()?.payload;
       if (!payload || payload === fbSyncedMetaJson) return;
@@ -3437,6 +3466,7 @@
       if (!doc.exists) {
         if (!checkedMyLogMigration) {
           checkedMyLogMigration = true;
+          let migrated = false;
           try {
             const mylogSnap = await uRef.collection('mylog').doc('state').get();
             if (mylogSnap.exists) {
@@ -3455,15 +3485,21 @@
                 saveStore(true);
                 fbApplyingRemote = false;
                 renderAll();
-                pushDiffToFirebase();
+                migrated = true;
                 showToast('기존 MyLog 차계부 데이터를 드라이브로그로 가져왔습니다.');
               }
             }
           } catch {}
+          // mylog 마이그레이션 확인이 끝난 뒤에만 car 푸시를 허용한다
+          fbCarLoaded = true;
+          if (migrated) pushDiffToFirebase();
+        } else {
+          fbCarLoaded = true;
         }
         return;
       }
       const payload = doc.data()?.payload;
+      fbCarLoaded = true;
       if (!payload || payload === fbSyncedCarJson) return;
       fbApplyingRemote = true;
       try {
@@ -3523,6 +3559,8 @@
         } else {
           fbUnsubs.forEach((fn) => { try { fn(); } catch {} });
           fbUnsubs = [];
+          fbMetaLoaded = false;
+          fbCarLoaded = false;
           updateFirebaseUI('로컬 저장 모드 (로그인하여 동기화)');
         }
       });
