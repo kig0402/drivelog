@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="styles.css?v=1.0.38" />
+  <link rel="stylesheet" href="styles.css?v=1.0.39" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -369,6 +369,34 @@
         <div id="btDeviceList" class="bt-device-list hidden"></div>
       </div>
 
+      <!-- 1.5 Frequently visited place tags (장소명 수정 모달의 칩 목록) -->
+      <div class="settings-section" id="placeTagsSection">
+        <div class="settings-title">
+          <span>📍 자주 가는 장소 태그</span>
+          <button type="button" id="btnResetPlaceTags" class="btn-soft btn-sm">기본값 복원</button>
+        </div>
+        <p class="hint-text" style="margin:0 0 8px;">장소명 수정 화면에 칩으로 표시됩니다. 이 기기에 저장되고, Firebase 로그인 시 계정에도 자동 동기화됩니다.</p>
+        <div id="settingsPlaceTagList" class="place-tag-list"></div>
+        <div class="place-tag-add-row">
+          <input type="text" id="placeTagIconInput" class="place-tag-icon-input" placeholder="📍" maxlength="20" aria-label="이모지" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+          <input type="text" id="placeTagNameInput" class="place-tag-name-input" placeholder="태그 이름 (예: 단골 맛집)" maxlength="20" aria-label="태그 이름" autocomplete="off" />
+          <button type="button" id="btnAddPlaceTag" class="btn-primary btn-sm">추가</button>
+        </div>
+        <div class="place-tag-emoji-row" id="placeTagEmojiRow" aria-label="이모지 빠른 선택">
+          <button type="button" class="emoji-pick-btn" data-emoji="🏠">🏠</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="🏢">🏢</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="☕">☕</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="🛒">🛒</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="👨‍👩‍👧">👨‍👩‍👧</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="🍽️">🍽️</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="⛽">⛽</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="🏥">🏥</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="🎓">🎓</button>
+          <button type="button" class="emoji-pick-btn" data-emoji="🎯">🎯</button>
+        </div>
+        <div id="placeTagError" class="place-tag-error" role="status"></div>
+      </div>
+
       <!-- 2. Android 15 (Galaxy S25) Permissions & Battery Optimization -->
       <div class="settings-section">
         <div class="settings-title">
@@ -442,7 +470,7 @@
       <div class="settings-section">
         <div class="settings-title">
           <span>🔄 앱 새로고침 · 업데이트</span>
-          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.38</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:600;">v1.0.39</span>
         </div>
         <div class="settings-data-grid">
           <button id="btnRefreshApp" class="btn-primary btn-sm">🔄 최신 앱 새로고침</button>
@@ -524,12 +552,12 @@
           장소 별칭 / 업체 상호명
           <input type="text" id="placeNameInput" placeholder="예: 집, 회사, 단골 카페, 이마트" maxlength="40" />
         </label>
-        <div class="quick-alias-chips">
-          <button type="button" class="alias-chip" data-alias="집">🏠 집</button>
-          <button type="button" class="alias-chip" data-alias="회사">🏢 회사</button>
-          <button type="button" class="alias-chip" data-alias="단골 카페">☕ 단골 카페</button>
-          <button type="button" class="alias-chip" data-alias="마트">🛒 마트</button>
-          <button type="button" class="alias-chip" data-alias="부모님 댁">👨‍👩‍👧 부모님 댁</button>
+        <div class="quick-alias-chips" id="placeAliasChipRow">
+          <button type="button" class="alias-chip nearby-pick-chip" id="btnPickNearbyPlace" aria-controls="nearbyPlacePanel" aria-expanded="false" title="현재 위치 주변 상호 불러오기">📍 현재 위치</button>
+        </div>
+        <div id="nearbyPlacePanel" class="nearby-place-panel hidden" aria-live="polite">
+          <div id="nearbyPlaceStatus" class="nearby-place-status"></div>
+          <div id="nearbyPlaceList" class="nearby-place-list" role="listbox" aria-label="주변 상호 목록"></div>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-weight:600;margin-bottom:14px;">
           <input type="checkbox" id="chkRememberPlaceAlias" checked />
@@ -953,7 +981,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="gpsFilter.js?v=1.0.38"></script>
-  <script src="app.js?v=1.0.38"></script>
+  <script src="gpsFilter.js?v=1.0.39"></script>
+  <script src="app.js?v=1.0.39"></script>
 </body>
 </html>
