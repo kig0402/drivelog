@@ -6086,12 +6086,281 @@
     }
   }, 5000);
 
+  // ==================== SPA Back Navigation (Edge swipe / Android back) ====================
+  /* [drivelog-nav-back] 시작 — 갤럭시 엣지 스와이프·Android 뒤로가기(popstate) 히스토리 컨트롤러
+     Capacitor BridgeActivity는 WebView.canGoBack() → webView.goBack() 으로 뒤로가기를 넘기므로
+     히스토리 항목이 쌓여 있으면 popstate 로 들어온다.
+     1) 모달·전체화면 지도·모달 안 패널이 열려 있으면 가장 위 항목부터 그 오버레이의 '여백 터치 닫기'(자동 저장 포함) 로직으로 닫는다.
+     2) 오버레이가 없으면 직전에 보던 탭/하위 보기(차계부 서브탭·캘린더 보기·통계 기간)로 되돌아간다.
+     3) 최초 화면(기본 탭)에서 한 번 더 스와이프하면 WebView가 앱을 닫는다.
+     UI로 닫거나 되돌아가면 브라우저 히스토리도 같은 만큼 맞춰 다음 스와이프가 한 번에 올바른 곳으로 가게 한다. */
+  function initDriveLogBackNavigation() {
+    if (window.__driveLogNavReady) return;
+    window.__driveLogNavReady = true;
+
+    const MARK = 'driveLogNav';
+    const OVERLAY_SEL = '.modal-backdrop, .trip-map-modal, .map-card.fullscreen, #nearbyPlacePanel, #btDeviceList';
+
+    let seq = 0;
+    let viewStack = [];    // [{ id, key, snap }] — 아래(0)가 최초 화면
+    let overlayStack = []; // [{ id, el }] — 열린 순서(마지막이 가장 위)
+    let histIds = [0];     // 브라우저 히스토리 항목과 1:1 대응하는 논리 항목 id
+    let histPos = 0;
+    let goPending = false;
+    let applyingPop = false;
+    let reconcileQueued = false;
+
+    function stateOf(id) { const o = {}; o[MARK] = 1; o.id = id; return o; }
+    function stateId(st) {
+      return (st && typeof st === 'object' && st[MARK] === 1 && typeof st.id === 'number') ? st.id : -1;
+    }
+
+    // ---- 화면(탭 · 하위 보기) 상태 ----
+    function viewKey() {
+      let k = activeTab;
+      if (activeTab === 'car') k += '|sub:' + (carSubTab || '');
+      else if (activeTab === 'calendar') k += '|cal:' + (calViewMode || '');
+      else if (activeTab === 'stats') k += '|period:' + (statPeriod || '') + '|cost:' + (carCostPeriod || '');
+      return k;
+    }
+    function viewSnap() {
+      return {
+        tab: activeTab,
+        carSub: activeTab === 'car' ? (carSubTab || '') : '',
+        calMode: activeTab === 'calendar' ? (calViewMode || '') : '',
+        statPeriod: activeTab === 'stats' ? (statPeriod || '') : '',
+        carCostPeriod: activeTab === 'stats' ? (carCostPeriod || '') : ''
+      };
+    }
+    function applyViewSnap(snap) {
+      if (!snap) return;
+      let needCar = false, needCal = false, needStats = false, needCost = false;
+      const tabChanged = activeTab !== snap.tab;
+      if (tabChanged) {
+        activeTab = snap.tab;
+        document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === activeTab));
+        document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${activeTab}`));
+        const mainEl = document.getElementById('appMain');
+        if (mainEl) mainEl.scrollTop = 0;
+        try { window.scrollTo(0, 0); } catch (_) {}
+      }
+      if (snap.tab === 'car' && snap.carSub && carSubTab !== snap.carSub) { carSubTab = snap.carSub; needCar = true; }
+      if (snap.tab === 'calendar' && snap.calMode && calViewMode !== snap.calMode) { calViewMode = snap.calMode; needCal = true; }
+      if (snap.tab === 'stats' && snap.statPeriod && statPeriod !== snap.statPeriod) { statPeriod = snap.statPeriod; statOffset = 0; needStats = true; }
+      if (snap.tab === 'stats' && snap.carCostPeriod && carCostPeriod !== snap.carCostPeriod) { carCostPeriod = snap.carCostPeriod; needCost = true; }
+      if (tabChanged || needCar) {
+        if (activeTab === 'today') { renderTodayTab(); relayoutMapSlot('today'); }
+        else if (activeTab === 'car') renderCarTab();
+        else if (activeTab === 'calendar') { renderCalendarTab(); relayoutMapSlot('calendar'); }
+        else if (activeTab === 'care') renderCareTab();
+        else if (activeTab === 'stats') { renderStatsTab(); relayoutMapSlot('stats'); }
+      } else {
+        if (needCal) renderCalendarTab();
+        if (needStats) renderStatsTab();
+      }
+      if (needCost) renderCarCostStats();
+    }
+
+    // ---- 오버레이(모달 · 전체화면 지도 · 모달 안 패널) ----
+    function isOverlayVisible(el) {
+      if (!el || !el.isConnected || typeof el.closest !== 'function') return false;
+      // 자기 자신이나 감싼 모달이 hidden 이면 화면에 보이지 않는다
+      if (el.closest('.hidden')) return false;
+      if (el.classList.contains('modal-backdrop')) return true;
+      if (el.classList.contains('trip-map-modal')) return true;
+      if (el.classList.contains('map-card') && el.classList.contains('fullscreen')) return true;
+      return el.id === 'nearbyPlacePanel' || el.id === 'btDeviceList';
+    }
+    function scanOverlays() {
+      const visible = [];
+      try {
+        document.querySelectorAll(OVERLAY_SEL).forEach((el) => {
+          if (isOverlayVisible(el)) visible.push(el);
+        });
+      } catch (_) {}
+      let changed = false;
+      for (let i = overlayStack.length - 1; i >= 0; i--) {
+        if (!visible.includes(overlayStack[i].el)) { overlayStack.splice(i, 1); changed = true; }
+      }
+      for (let i = 0; i < visible.length; i++) {
+        const el = visible[i];
+        if (!overlayStack.some((e) => e.el === el)) { overlayStack.push({ id: ++seq, el: el }); changed = true; }
+      }
+      return changed;
+    }
+
+    function closeOverlay(el) {
+      if (!el || !el.isConnected) return;
+      try {
+        if (el.classList.contains('modal-backdrop')) {
+          // 여백 터치 닫기와 같은 경로(입력값 자동 저장 포함)
+          el.click();
+          if (!el.classList.contains('hidden')) el.classList.add('hidden');
+        } else if (el.classList.contains('trip-map-modal')) {
+          closeTripMapPopup();
+          if (!el.classList.contains('hidden')) el.classList.add('hidden');
+        } else if (el.classList.contains('map-card')) {
+          const btn = el.querySelector('.map-expand-btn');
+          const slot = btn?.dataset?.expandMap || (el.id === 'statMapCard' ? 'stats' : '');
+          toggleMapFullscreen(el.id, slot, btn);
+          if (el.classList.contains('fullscreen')) el.classList.remove('fullscreen');
+        } else if (el.id === 'nearbyPlacePanel') {
+          resetNearbyPlacePicker();
+          if (!el.classList.contains('hidden')) el.classList.add('hidden');
+        } else if (el.id === 'btDeviceList') {
+          el.classList.add('hidden');
+          const t = document.getElementById('btnLoadPairedBt');
+          if (t) t.textContent = '페어링 목록';
+        }
+      } catch (_) {}
+    }
+    function closeOverlaysAbove(keepIndex) {
+      for (let i = overlayStack.length - 1; i > keepIndex; i--) closeOverlay(overlayStack[i].el);
+    }
+
+    // ---- 히스토리 동기화 ----
+    function desiredIds() {
+      const out = [];
+      for (let i = 0; i < viewStack.length; i++) out.push(viewStack[i].id);
+      for (let i = 0; i < overlayStack.length; i++) out.push(overlayStack[i].id);
+      return out;
+    }
+    function scheduleReconcile() {
+      if (reconcileQueued) return;
+      reconcileQueued = true;
+      Promise.resolve().then(() => { reconcileQueued = false; reconcile(); });
+    }
+    function reconcile() {
+      if (goPending) return;
+      const desired = desiredIds();
+      if (!desired.length) return;
+      if (histIds[0] !== desired[0]) histIds[0] = desired[0];
+      const lim = Math.min(desired.length, histPos + 1);
+      let p = 0;
+      while (p < lim && histIds[p] === desired[p]) p++;
+      if (p === histPos + 1) {
+        if (p === desired.length) return;
+        histIds.length = histPos + 1;
+        for (let i = p; i < desired.length; i++) {
+          history.pushState(stateOf(desired[i]), '');
+          histIds.push(desired[i]);
+          histPos = i;
+        }
+        return;
+      }
+      if (p === histPos && desired.length === histPos + 1) {
+        history.replaceState(stateOf(desired[histPos]), '');
+        histIds[histPos] = desired[histPos];
+        return;
+      }
+      const target = Math.max(0, p - 1);
+      if (target >= histPos) return;
+      goPending = true;
+      history.go(target - histPos);
+    }
+
+    function applyLogicalIndex(ti) {
+      applyingPop = true;
+      try {
+        if (ti < viewStack.length) {
+          closeOverlaysAbove(-1);
+          overlayStack.length = 0;
+          if (viewStack.length > ti + 1) viewStack.length = ti + 1;
+          applyViewSnap(viewStack[ti].snap);
+        } else {
+          const oi = ti - viewStack.length;
+          closeOverlaysAbove(oi);
+          overlayStack.length = oi + 1;
+        }
+      } finally {
+        applyingPop = false;
+      }
+    }
+
+    function reanchorRoot() {
+      // 우리가 만든 항목이 아닌 히스토리(새로고침/리다이렉트 이전 항목, state null 등)로 돌아간 경우:
+      // 최초 화면(root)으로 맞추고 현재 히스토리 항목을 root 로 다시 고정한다
+      applyingPop = true;
+      try {
+        closeOverlaysAbove(-1);
+        overlayStack.length = 0;
+        if (viewStack.length > 1) viewStack.length = 1;
+        if (viewStack[0]) applyViewSnap(viewStack[0].snap);
+      } finally {
+        applyingPop = false;
+      }
+      const rootId = viewStack[0] ? viewStack[0].id : 0;
+      histIds = [rootId];
+      histPos = 0;
+      try { history.replaceState(stateOf(rootId), ''); } catch (_) {}
+    }
+
+    function onPopState(ev) {
+      const sid = stateId(ev && ev.state);
+      const idx = histIds.indexOf(sid);
+      if (goPending) {
+        goPending = false;
+        if (idx >= 0) {
+          histPos = idx;
+          histIds.length = idx + 1;
+          reconcile();
+        } else {
+          reanchorRoot();
+        }
+        return;
+      }
+      if (idx < 0) {
+        reanchorRoot();
+        return;
+      }
+      histPos = idx;
+      const desired = desiredIds();
+      const ti = desired.indexOf(sid);
+      if (ti < 0) {
+        reconcile();
+        return;
+      }
+      applyLogicalIndex(ti);
+      reconcile();
+    }
+
+    function syncView() {
+      if (applyingPop || !viewStack.length) return;
+      const key = viewKey();
+      const snap = viewSnap();
+      const top = viewStack[viewStack.length - 1];
+      if (top && top.key === key) { top.snap = snap; return; }
+      viewStack.push({ id: ++seq, key: key, snap: snap });
+      scheduleReconcile();
+    }
+
+    // 초기 상태: 현재 화면을 최초 항목(root, id 0)으로 고정
+    viewStack = [{ id: 0, key: viewKey(), snap: viewSnap() }];
+    overlayStack = [];
+    histIds = [0];
+    histPos = 0;
+    try { history.replaceState(stateOf(0), ''); } catch (_) {}
+    try { if ('scrollRestoration' in history) history.scrollRestoration = 'manual'; } catch (_) {}
+    if (scanOverlays()) scheduleReconcile();
+
+    try {
+      const mo = new MutationObserver(() => {
+        if (scanOverlays()) scheduleReconcile();
+        syncView();
+      });
+      mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    } catch (_) {}
+    window.addEventListener('popstate', onPopState);
+  }
+  /* [drivelog-nav-back] 끝 */
+
   // ==================== Bootstrap ====================
   applyTheme();
   applyFontScale();
   bindEvents();
   initFirebase();
   renderAll();
+  initDriveLogBackNavigation();
   initNativeBridge();
   syncWidgetStatsToNative();
   enrichMissingTripAddresses();
