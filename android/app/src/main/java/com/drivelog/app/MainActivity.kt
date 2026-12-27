@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -15,6 +16,23 @@ class MainActivity : BridgeActivity() {
         // Register custom Capacitor plugin BEFORE super.onCreate
         registerPlugin(DriveLogPlugin::class.java)
         super.onCreate(savedInstanceState)
+
+        // Android back button / left-edge swipe: hand it to the WebView SPA history first
+        // (see docs/app.js pushState/popstate: closes overlays and steps back through views).
+        // Only when the WebView has nothing left to go back to, fall through to the system
+        // default so the back gesture exits the app.
+        val appWebView = bridge?.webView
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (appWebView != null && appWebView.canGoBack()) {
+                    appWebView.goBack()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
 
         // Android 15 edge-to-edge: draw behind system bars once and apply exact single inset padding
         WindowCompat.setDecorFitsSystemWindows(window, false)
