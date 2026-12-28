@@ -2928,6 +2928,13 @@
         saveSettings(true);
       }
 
+      // Sync fuel/place stop alert switch to native background detector
+      try {
+        if (typeof np.setFuelStationAlertEnabled === 'function') {
+          await np.setFuelStationAlertEnabled({ enabled: settings.fuelStationAlertEnabled !== false });
+        }
+      } catch {}
+
       // Listen for live updates & trip finished events from DriveTrackingService
       np.addListener('liveUpdate', (snap) => {
         liveState.active = Boolean(snap.active);
@@ -2984,8 +2991,16 @@
           }
         }
       });
+      np.addListener('placeAlertDetected', (data) => {
+        handleNativePlaceAlertDetected(data);
+      });
+      np.addListener('placeAlertTapped', () => {
+        consumePendingPlaceAlertAndOpen();
+      });
       await pullPendingNativeTrips();
       await pullPendingNativeHipassLogs();
+      await syncNativePlaceAlertState();
+      await consumePendingPlaceAlertAndOpen();
     } catch (e) {
       console.warn('[DriveLog] Native init warning:', e);
     }
@@ -3096,6 +3111,50 @@
       if (ackIds.length && typeof np.acknowledgePendingHipassLogs === 'function') {
         await np.acknowledgePendingHipassLogs({ ids: ackIds });
       }
+    } catch {}
+  }
+
+  // ==================== Native Place Stop Alert Bridge (주유소·정비소·세차장) ====================
+  // 네이티브 DriveTrackingService가 앱이 꺼져 있어도 정차를 감지해 상단 알림을 띄우고,
+  // 15분 쿨다운을 DrivePrefs로 공유해 인앱 프롬프트(gasStationPromptModal)와 중복되지 않게 한다.
+  const PLACE_ALERT_COOLDOWN_MS = 15 * 60 * 1000;
+
+  async function syncNativePlaceAlertState() {
+    const np = nativePlugin();
+    if (!np || typeof np.getPlaceAlertState !== 'function') return;
+    try {
+      const st = await np.getPlaceAlertState();
+      const lastTs = Number(st?.lastTs || 0);
+      if (lastTs > 0) {
+        const cooldownMs = Number(st?.cooldownMs || PLACE_ALERT_COOLDOWN_MS);
+        gasPromptCooldownUntil = Math.max(gasPromptCooldownUntil, lastTs + cooldownMs);
+      }
+    } catch {}
+  }
+
+  function handleNativePlaceAlertDetected(data) {
+    const ts = Number(data?.ts || Date.now());
+    if (Number.isFinite(ts) && ts > 0) {
+      gasPromptCooldownUntil = Math.max(gasPromptCooldownUntil, ts + PLACE_ALERT_COOLDOWN_MS);
+    }
+    gasStopAnchor = null;
+  }
+
+  async function consumePendingPlaceAlertAndOpen() {
+    const np = nativePlugin();
+    if (!np || typeof np.consumePendingPlaceAlert !== 'function') return;
+    try {
+      const res = await np.consumePendingPlaceAlert();
+      const alert = res?.alert;
+      if (!alert || !alert.type) return;
+      openLogModalForPlace({
+        type: alert.type,
+        name: alert.name || '',
+        date: alert.date || '',
+        ts: Number(alert.ts || Date.now()),
+        lat: Number(alert.lat || 0),
+        lng: Number(alert.lng || 0)
+      });
     } catch {}
   }
 
@@ -4258,6 +4317,10 @@
     document.getElementById('chkFuelStationAlert')?.addEventListener('change', (e) => {
       settings.fuelStationAlertEnabled = e.target.checked;
       saveSettings();
+      const np = nativePlugin();
+      if (np && typeof np.setFuelStationAlertEnabled === 'function') {
+        try { np.setFuelStationAlertEnabled({ enabled: settings.fuelStationAlertEnabled }); } catch {}
+      }
       showToast(settings.fuelStationAlertEnabled ? '주유소 정차 자동 알림을 켰습니다.' : '주유소 정차 자동 알림을 껐습니다.');
     });
     document.getElementById('opinetApiKeyInput')?.addEventListener('change', (e) => {
@@ -4487,6 +4550,8 @@
       if (document.visibilityState === 'visible') {
         pullPendingNativeTrips();
         pullPendingNativeHipassLogs();
+        syncNativePlaceAlertState();
+        consumePendingPlaceAlertAndOpen();
         enrichMissingTripAddresses();
       }
     });
@@ -6002,6 +6067,14 @@
     lastDetectedPlace = { type, name: placeName };
     lastDetectedGasPrice = Number(gasPrice || 0);
 
+    // 네이티브와 15분 쿨다운 공유 (같은 정차로 상단 알림이 중복으로 뜨지 않게)
+    const shownAt = Date.now();
+    gasPromptCooldownUntil = Math.max(gasPromptCooldownUntil, shownAt + PLACE_ALERT_COOLDOWN_MS);
+    const nPlugin = nativePlugin();
+    if (nPlugin && typeof nPlugin.markPlacePromptShown === 'function') {
+      try { nPlugin.markPlacePromptShown({ type, name: placeName, ts: shownAt }); } catch {}
+    }
+
     const titleEl = document.getElementById('gasStationPromptTitle');
     const textEl = document.getElementById('gasStationPromptText');
     const actionBtn = document.getElementById('btnOpenFuelFromPrompt');
@@ -6109,9 +6182,16 @@
     }
   }
 
-  document.getElementById('btnOpenFuelFromPrompt')?.addEventListener('click', () => {
+  function openLogModalForPlace(alert) {
+    const type = alert?.type === 'maint' ? 'maint' : alert?.type === 'wash' ? 'wash' : 'fuel';
+    const name = alert?.name || '';
+    const alertTs = Number(alert?.ts || Date.now());
+    if (Number.isFinite(alertTs) && alertTs > 0) {
+      gasPromptCooldownUntil = Math.max(gasPromptCooldownUntil, alertTs + PLACE_ALERT_COOLDOWN_MS);
+    }
+    gasStopAnchor = null;
     document.getElementById('gasStationPromptModal')?.classList.add('hidden');
-    const { type, name } = lastDetectedPlace;
+    lastDetectedPlace = { type, name };
     activeTab = 'car';
     carSubTab = type === 'maint' ? 'maintenance' : type === 'wash' ? 'wash' : 'fuel';
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'car'));
@@ -6131,11 +6211,47 @@
       const stInput = document.getElementById('fuelStationInput');
       if (stInput && name) stInput.value = name;
       const pplInput = document.getElementById('fuelPplInput');
-      if (pplInput && lastDetectedGasPrice > 0) {
-        pplInput.value = String(lastDetectedGasPrice);
+      const price = Number(alert?.gasPrice || 0);
+      if (pplInput && price > 0) {
+        pplInput.value = String(price);
         updateFuelCalcPreview();
       }
     }
+
+    // 알림이 발생한 날짜가 오늘이 아니면 모달 날짜를 그 날짜로 맞춘다
+    const alertDate = String(alert?.date || '');
+    if (isValidDeepLinkDate(alertDate)) {
+      const dateEl = document.getElementById(type === 'maint' ? 'maintDateInput' : type === 'wash' ? 'washDateInput' : 'fuelDateInput');
+      if (dateEl) dateEl.value = alertDate;
+    }
+
+    // 네이티브 알림 탭으로 열린 주유소는 오피넷 실시간 단가(또는 최근 단가)로 L당 가격을 채워 준다
+    if (type === 'fuel' && !Number(alert?.gasPrice || 0)) {
+      const lat = Number(alert?.lat || 0);
+      const lng = Number(alert?.lng || 0);
+      const fillPrice = (priceInfo) => {
+        const pplInput = document.getElementById('fuelPplInput');
+        if (pplInput && !pplInput.value && priceInfo && Number(priceInfo.price) > 0) {
+          pplInput.value = String(priceInfo.price);
+          updateFuelCalcPreview();
+        }
+      };
+      if (lat && lng && Number.isFinite(lat) && Number.isFinite(lng)) {
+        fetchGasPriceForStation(lat, lng, name).then(fillPrice).catch(() => {});
+      } else {
+        const fallbackPrice = getFallbackFuelPrice(name);
+        if (fallbackPrice > 0) fillPrice({ price: fallbackPrice });
+      }
+    }
+  }
+
+  document.getElementById('btnOpenFuelFromPrompt')?.addEventListener('click', () => {
+    openLogModalForPlace({
+      type: lastDetectedPlace.type,
+      name: lastDetectedPlace.name,
+      gasPrice: lastDetectedGasPrice,
+      ts: Date.now()
+    });
   });
 
   // 정차 중 GPS 콜백이 뜸할 때도 1분 경과를 감지할 수 있도록 5초마다 확인

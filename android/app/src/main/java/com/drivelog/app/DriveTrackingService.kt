@@ -35,6 +35,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,6 +54,8 @@ class DriveTrackingService : Service() {
         private const val TAG = "DriveTrackingService"
         private const val CHANNEL_ID = "drivelog_tracking_channel"
         private const val NOTIF_ID = 41025
+        private const val PLACE_CHANNEL_ID = "drivelog_place_alert"
+        private const val PLACE_NOTIF_ID = 41026
 
         const val ACTION_START_AUTO = "com.drivelog.app.ACTION_START_AUTO"
         const val ACTION_START_MANUAL = "com.drivelog.app.ACTION_START_MANUAL"
@@ -58,10 +63,30 @@ class DriveTrackingService : Service() {
 
         const val BROADCAST_TRIP_FINISHED = "com.drivelog.app.TRIP_FINISHED"
         const val BROADCAST_LIVE_UPDATE = "com.drivelog.app.LIVE_UPDATE"
+        const val BROADCAST_PLACE_ALERT_DETECTED = "com.drivelog.app.PLACE_ALERT_DETECTED"
+        const val BROADCAST_PLACE_ALERT_TAPPED = "com.drivelog.app.PLACE_ALERT_TAPPED"
 
         const val EXTRA_SOURCE = "source"
         const val EXTRA_BT_NAME = "bt_name"
         const val EXTRA_TRIP_JSON = "trip_json"
+        const val EXTRA_PLACE_ALERT_JSON = "place_alert_json"
+        const val EXTRA_PLACE_TYPE = "place_type"
+        const val EXTRA_PLACE_NAME = "place_name"
+        const val EXTRA_PLACE_DATE = "place_date"
+        const val EXTRA_PLACE_TS = "place_ts"
+        const val EXTRA_PLACE_LAT = "place_lat"
+        const val EXTRA_PLACE_LNG = "place_lng"
+
+        // 주유소·정비소·세차장 정차 감지 (docs/app.js handleGasStationStopCheck 와 동일 규칙)
+        private const val PLACE_STOP_MIN_MS = 60_000L
+        private const val PLACE_LOOKUP_INTERVAL_MS = 15_000L
+        private const val MAINT_LOOKUP_INTERVAL_MS = 15_000L
+        private const val PLACE_STOP_RADIUS_M = 35.0
+        private const val MAINT_SEARCH_RADIUS_M = 70
+        private const val FUEL_SEARCH_RADIUS_M = 65
+        private const val WASH_SEARCH_RADIUS_M = 70
+        private const val KAKAO_JS_KEY = "4a6dc55940b1c74c884a858edc905a68"
+        private const val KAKAO_ORIGIN = "https://kig0402.github.io"
 
         // Collection-stage GPS noise filtering thresholds (tuned for driving)
         private const val MAX_ACCURACY_METERS = 25.0f
@@ -151,9 +176,20 @@ class DriveTrackingService : Service() {
     private var rawPointCount: Int = 0
     private var checkpointCounter: Int = 0
 
+    // 주유소·정비소·세차장 정차 감지 상태
+    private data class PlaceAnchor(val lat: Double, val lng: Double, val sinceMs: Long)
+    private var placeStopAnchor: PlaceAnchor? = null
+    private var lastFixLocation: Location? = null
+    private var lastMaintLookupMs: Long = 0L
+    private var lastPlaceLookupMs: Long = 0L
+    private var maintLookupInFlight: Boolean = false
+    private var placeLookupInFlight: Boolean = false
+
     private val notifTicker = object : Runnable {
         override fun run() {
             if (!isRunning) return
+            // 정차 중에는 GPS 콜백이 뜸해도 3초마다 마지막 좌표로 1분 정차(또는 정비소 즉시 감지)를 확인한다.
+            lastFixLocation?.let { try { maybeDetectPlaceStop(it, System.currentTimeMillis()) } catch (_: Exception) {} }
             updateNotification()
             sendLiveUpdateBroadcast()
             mainHandler.postDelayed(this, 3000L)
@@ -211,6 +247,10 @@ class DriveTrackingService : Service() {
         lastAcceptedLocation = null
         rawPointCount = 0
         checkpointCounter = 0
+        placeStopAnchor = null
+        lastFixLocation = null
+        lastMaintLookupMs = 0L
+        lastPlaceLookupMs = 0L
 
         synchronized(pointsLock) {
             livePoints.clear()
@@ -341,6 +381,13 @@ class DriveTrackingService : Service() {
             return
         }
 
+        // 네이티브 백그라운드 정차 감지(주유소·정비소·세차장) — 앱이 꺼져 있어도 동작
+        lastFixLocation = loc
+        try {
+            maybeDetectPlaceStop(loc, System.currentTimeMillis())
+        } catch (_: Exception) {
+        }
+
         val tsMs = if (loc.time > 0) loc.time else System.currentTimeMillis()
         val prev = lastAcceptedLocation
 
@@ -401,6 +448,8 @@ class DriveTrackingService : Service() {
     private fun stopAndSaveTrip() {
         mainHandler.removeCallbacks(notifTicker)
         stopLocationUpdates()
+        placeStopAnchor = null
+        lastFixLocation = null
 
         val wasRunning = isRunning
         isRunning = false
@@ -530,6 +579,7 @@ class DriveTrackingService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "주행 기록 중 (GPS)",
@@ -538,8 +588,19 @@ class DriveTrackingService : Service() {
                 description = "차량 블루투스 연결 시 백그라운드 주행 경로를 기록합니다."
                 setShowBadge(false)
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
+
+            // 주유소·정비소·세차장 정차 감지: 실제 상단 푸시(헤드업) 알림 채널
+            val placeChannel = NotificationChannel(
+                PLACE_CHANNEL_ID,
+                "주유소·정비소·세차장 정차 알림",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "차량 블루투스 주행 중 주유소·정비소·세차장에 정차하면 상단 알림으로 알려줍니다."
+                enableVibration(true)
+                setShowBadge(true)
+            }
+            nm.createNotificationChannel(placeChannel)
         }
     }
 
@@ -635,6 +696,253 @@ class DriveTrackingService : Service() {
         releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    // ==================== 주유소·정비소·세차장 정차 감지 (네이티브 백그라운드) ====================
+
+    /**
+     * docs/app.js handleGasStationStopCheck() 와 동일한 규칙:
+     * - 차량 블루투스 주행(source == "bluetooth") 중 + 사용자 설정 fuelStationAlertEnabled 켜짐
+     * - 정비소: 70m 이내 + 10km/h 미만이면 15초 간격으로 조회해 즉시 감지
+     * - 주유소/세차장: 8km/h 미만으로 35m 반경을 60초 이상 벗어나지 않으면 65m 이내 OL7(주유소) → 70m 이내 '세차' 키워드 순으로 조회
+     * - 15분 쿨다운(DrivePrefs에 저장 — 웹 프롬프트와 공유)
+     * - 감지 시 IMPORTANCE_HIGH 채널(drivelog_place_alert)로 상단 푸시 알림
+     */
+    private fun maybeDetectPlaceStop(loc: Location, nowMs: Long) {
+        if (!DrivePrefs.isFuelStationAlertEnabled(this)) {
+            placeStopAnchor = null
+            return
+        }
+        if (currentSource != "bluetooth") {
+            placeStopAnchor = null
+            return
+        }
+        if (DrivePrefs.isPlaceAlertCoolingDown(this, nowMs)) return
+
+        val fixTs = if (loc.time > 0) loc.time else nowMs
+        if (nowMs - fixTs > 20_000L) return
+
+        val lat = loc.latitude
+        val lng = loc.longitude
+        val hasReportedSpeed = loc.hasSpeed() && loc.speed >= 0f
+        val speedKmh = if (hasReportedSpeed) loc.speed * 3.6 else currentSpeedKmh
+
+        // 1) 정비소(오토큐·자동차정비): 70m 이내 + 10km/h 미만이면 즉시 감지 (15초 간격 조회)
+        if (speedKmh < 10.0 && nowMs - lastMaintLookupMs >= MAINT_LOOKUP_INTERVAL_MS && !maintLookupInFlight) {
+            lastMaintLookupMs = nowMs
+            maintLookupInFlight = true
+            serviceScope.launch {
+                try {
+                    val maintName = kakaoKeywordSearch("오토큐", lat, lng, MAINT_SEARCH_RADIUS_M)
+                        ?: kakaoKeywordSearch("자동차정비", lat, lng, MAINT_SEARCH_RADIUS_M)
+                    if (!maintName.isNullOrBlank()) {
+                        triggerPlaceAlert("maint", maintName, lat, lng)
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    maintLookupInFlight = false
+                }
+            }
+        }
+
+        // 2) 주유소/세차장: 속도 8km/h 미만으로 35m 이내 60초 이상 머문 경우
+        if (speedKmh >= 8.0) {
+            placeStopAnchor = null
+            return
+        }
+        val anchor = placeStopAnchor
+        if (anchor == null) {
+            placeStopAnchor = PlaceAnchor(lat, lng, nowMs)
+            return
+        }
+        val moved = haversineMeters(anchor.lat, anchor.lng, lat, lng)
+        if (moved > PLACE_STOP_RADIUS_M) {
+            placeStopAnchor = PlaceAnchor(lat, lng, nowMs)
+            return
+        }
+        if (nowMs - anchor.sinceMs < PLACE_STOP_MIN_MS) return
+        if (nowMs - lastPlaceLookupMs < PLACE_LOOKUP_INTERVAL_MS || placeLookupInFlight) return
+
+        lastPlaceLookupMs = nowMs
+        placeLookupInFlight = true
+        serviceScope.launch {
+            try {
+                val gasName = kakaoCategorySearch("OL7", lat, lng, FUEL_SEARCH_RADIUS_M)
+                if (!gasName.isNullOrBlank()) {
+                    triggerPlaceAlert("fuel", gasName, lat, lng)
+                    return@launch
+                }
+                val washName = kakaoKeywordSearch("세차", lat, lng, WASH_SEARCH_RADIUS_M)
+                if (!washName.isNullOrBlank()) {
+                    triggerPlaceAlert("wash", washName, lat, lng)
+                }
+            } catch (_: Exception) {
+            } finally {
+                placeLookupInFlight = false
+            }
+        }
+    }
+
+    private fun triggerPlaceAlert(type: String, name: String, lat: Double, lng: Double) {
+        mainHandler.post {
+            try {
+                if (!isRunning || currentSource != "bluetooth") return@post
+                if (!DrivePrefs.isFuelStationAlertEnabled(this)) return@post
+                val now = System.currentTimeMillis()
+                if (DrivePrefs.isPlaceAlertCoolingDown(this, now)) return@post
+
+                DrivePrefs.recordPlaceAlertShown(this, type, name, now)
+                placeStopAnchor = null
+
+                val dateStr = formatLocalDate(now)
+                showPlaceAlertNotification(type, name, dateStr, now, lat, lng)
+
+                // 앱(WebView)이 살아 있으면 쿨다운을 공유해 같은 정차로 인앱 프롬프트가 중복 뜨지 않게 한다
+                val json = buildPlaceAlertJson(type, name, dateStr, now, lat, lng)
+                sendBroadcast(Intent(BROADCAST_PLACE_ALERT_DETECTED).apply {
+                    setPackage(packageName)
+                    putExtra(EXTRA_PLACE_ALERT_JSON, json.toString())
+                })
+                Log.i(TAG, "Place stop alert shown: type=$type name=$name date=$dateStr")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun buildPlaceAlertJson(
+        type: String,
+        name: String,
+        dateStr: String,
+        tsMs: Long,
+        lat: Double,
+        lng: Double
+    ): JSONObject = JSONObject().apply {
+        put("type", type)
+        put("name", name)
+        put("date", dateStr)
+        put("ts", tsMs)
+        put("lat", lat)
+        put("lng", lng)
+    }
+
+    private fun showPlaceAlertNotification(
+        type: String,
+        name: String,
+        dateStr: String,
+        tsMs: Long,
+        lat: Double,
+        lng: Double
+    ) {
+        val title: String
+        val verb: String
+        val fallbackPlace: String
+        when (type) {
+            "maint" -> {
+                title = "🔧 정비소 정차 감지"
+                verb = "정비 기록을 남기세요"
+                fallbackPlace = "주변 정비소"
+            }
+            "wash" -> {
+                title = "🫧 세차장 정차 감지"
+                verb = "세차 기록을 남기세요"
+                fallbackPlace = "주변 세차장"
+            }
+            else -> {
+                title = "⛽ 주유소 정차 감지"
+                verb = "주유 기록을 남기세요"
+                fallbackPlace = "주변 주유소"
+            }
+        }
+        val body = if (name.isNotBlank()) {
+            "'$name'에 1분 이상 정차 중입니다. 탭해서 $verb."
+        } else {
+            "${fallbackPlace}에 1분 이상 정차 중입니다. 탭해서 $verb."
+        }
+
+        val tapIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_PLACE_TYPE, type)
+            putExtra(EXTRA_PLACE_NAME, name)
+            putExtra(EXTRA_PLACE_DATE, dateStr)
+            putExtra(EXTRA_PLACE_TS, tsMs)
+            putExtra(EXTRA_PLACE_LAT, lat)
+            putExtra(EXTRA_PLACE_LNG, lng)
+        }
+        val pending = PendingIntent.getActivity(
+            this, 3, tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(this, PLACE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_drive)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(PLACE_NOTIF_ID, notif)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ==================== Kakao Local 장소 검색 (네이티브 HTTP) ====================
+    // 저장소에는 Kakao Maps JS SDK 키만 있어서, 같은 JS 키 + 등록된 웹 도메인 출처(KA 헤더)로 호출한다.
+    private fun kakaoCategorySearch(code: String, lat: Double, lng: Double, radius: Int): String? {
+        val urlStr = "https://dapi.kakao.com/v2/local/search/category.json" +
+            "?category_group_code=${URLEncoder.encode(code, "UTF-8")}" +
+            "&x=$lng&y=$lat&radius=$radius&size=5&sort=distance"
+        return kakaoSearchRequest(urlStr, radius)
+    }
+
+    private fun kakaoKeywordSearch(query: String, lat: Double, lng: Double, radius: Int): String? {
+        val urlStr = "https://dapi.kakao.com/v2/local/search/keyword.json" +
+            "?query=${URLEncoder.encode(query, "UTF-8")}" +
+            "&x=$lng&y=$lat&radius=$radius&size=5&sort=distance"
+        return kakaoSearchRequest(urlStr, radius)
+    }
+
+    private fun kakaoSearchRequest(urlStr: String, radius: Int): String? {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("Authorization", "KakaoAK $KAKAO_JS_KEY")
+                setRequestProperty("KA", "sdk/1.0.0 os/javascript origin/$KAKAO_ORIGIN")
+                setRequestProperty("Origin", KAKAO_ORIGIN)
+                setRequestProperty("Referer", "$KAKAO_ORIGIN/drivelog/")
+            }
+            val httpCode = conn.responseCode
+            if (httpCode != 200) {
+                Log.w(TAG, "Kakao place search HTTP $httpCode")
+                return null
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val docs = JSONObject(body).optJSONArray("documents") ?: return null
+            for (i in 0 until docs.length()) {
+                val doc = docs.optJSONObject(i) ?: continue
+                val name = doc.optString("place_name", "").trim()
+                val distance = doc.optString("distance", "").toDoubleOrNull() ?: 99999.0
+                if (name.isNotEmpty() && distance <= radius.toDouble()) return name
+            }
+            return null
+        } catch (e: Exception) {
+            Log.w(TAG, "Kakao place search failed: ${e.message}")
+            return null
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
