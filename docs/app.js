@@ -266,6 +266,71 @@
     toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
   }
 
+  // ==================== Deep link (?date=YYYY-MM-DD) ====================
+  const DEEP_LINK_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+  function isValidDeepLinkDate(key) {
+    if (typeof key !== 'string' || !DEEP_LINK_DATE_RE.test(key)) return false;
+    const [y, m, d] = key.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }
+
+  function readDeepLinkDate() {
+    let dateStr = null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (!params.has('date')) return null;
+      const raw = params.get('date') || '';
+      dateStr = raw.trim();
+      // 쿼리만 제거해 새로고침 시 같은 날짜로 반복 이동하지 않게 한다 (경로·해시는 유지)
+      params.delete('date');
+      const qs = params.toString();
+      const cleanUrl = window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash;
+      history.replaceState(history.state, '', cleanUrl);
+    } catch (_) {
+      // replaceState가 막히는 환경(파일 URL 등)에서도 파싱 결과는 그대로 사용한다
+    }
+    return isValidDeepLinkDate(dateStr) ? dateStr : null;
+  }
+
+  function hasDayDriveRecord(dateKey) {
+    if (store.trips.some((t) => t && t.date === dateKey)) return true;
+    const { fuels, maints, washes, others, cons, alerts } = getDayExtraCounts(dateKey);
+    return [fuels, maints, washes, others, cons, alerts].some((arr) => arr.length > 0);
+  }
+
+  // 날짜 딥링크는 읽기 전용 화면 이동만 한다 (Firebase 동기화·로컬 저장 로직과 무관)
+  function applyDeepLinkDate(dateKey) {
+    const dt = parseDateKey(dateKey);
+    calSelectedDate = dateKey;
+    calYear = dt.getFullYear();
+    calMonth = dt.getMonth();
+    selectedCalTripId = null;
+    const nowKey = toDateKey(new Date());
+    const diffDays = Math.round((dt - parseDateKey(nowKey)) / 86400000);
+    if (diffDays <= 0) {
+      todayDateKey = dateKey;
+      selectedTodayTripId = null;
+      activeTab = 'today';
+      document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === activeTab));
+      document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${activeTab}`));
+      renderTodayTab();
+      relayoutMapSlot('today');
+    } else {
+      activeTab = 'calendar';
+      document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === activeTab));
+      document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${activeTab}`));
+      renderCalendarTab();
+      relayoutMapSlot('calendar');
+    }
+    const mainEl = document.getElementById('appMain');
+    if (mainEl) mainEl.scrollTop = 0;
+    if (!hasDayDriveRecord(dateKey)) {
+      showToast(`${dateKey} 주행 기록이 없습니다`);
+    }
+  }
+
   function sortTripsDesc(trips) {
     return trips.slice().sort((a, b) => String(b.startTime || '').localeCompare(String(a.startTime || '')));
   }
@@ -6360,6 +6425,8 @@
   bindEvents();
   initFirebase();
   renderAll();
+  const deepLinkDate = readDeepLinkDate();
+  if (deepLinkDate) applyDeepLinkDate(deepLinkDate);
   initDriveLogBackNavigation();
   initNativeBridge();
   syncWidgetStatsToNative();
