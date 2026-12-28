@@ -57,6 +57,8 @@ class DriveLogPlugin : Plugin() {
         val filter = IntentFilter().apply {
             addAction(DriveTrackingService.BROADCAST_TRIP_FINISHED)
             addAction(DriveTrackingService.BROADCAST_LIVE_UPDATE)
+            addAction(DriveTrackingService.BROADCAST_PLACE_ALERT_DETECTED)
+            addAction(DriveTrackingService.BROADCAST_PLACE_ALERT_TAPPED)
             addAction(DriveNotificationListener.BROADCAST_HIPASS_DETECTED)
         }
         serviceEventReceiver = object : BroadcastReceiver() {
@@ -79,6 +81,15 @@ class DriveLogPlugin : Plugin() {
                         if (!raw.isNullOrBlank()) {
                             notifyListeners("hipassDetected", JSObject().put("item", JSObject(raw)))
                         }
+                    }
+                    DriveTrackingService.BROADCAST_PLACE_ALERT_DETECTED -> {
+                        val raw = intent.getStringExtra(DriveTrackingService.EXTRA_PLACE_ALERT_JSON)
+                        if (!raw.isNullOrBlank()) {
+                            notifyListeners("placeAlertDetected", JSObject(raw))
+                        }
+                    }
+                    DriveTrackingService.BROADCAST_PLACE_ALERT_TAPPED -> {
+                        notifyListeners("placeAlertTapped", JSObject())
                     }
                 }
             }
@@ -158,6 +169,44 @@ class DriveLogPlugin : Plugin() {
         }
         DrivePrefs.removePendingHipassByIds(context, ids)
         call.resolve(JSObject().put("removed", ids.size))
+    }
+
+    // ===== 주유소·정비소·세차장 정차 알림: 웹 설정/쿨다운 공유 + 알림 탭 대기열 =====
+    @PluginMethod
+    fun setFuelStationAlertEnabled(call: PluginCall) {
+        val enabled = call.getBoolean("enabled") ?: true
+        DrivePrefs.setFuelStationAlertEnabled(context, enabled)
+        call.resolve(JSObject().put("enabled", enabled))
+    }
+
+    @PluginMethod
+    fun getPlaceAlertState(call: PluginCall) {
+        call.resolve(JSObject().apply {
+            put("lastTs", DrivePrefs.getLastPlaceAlertTs(context))
+            put("lastType", DrivePrefs.getLastPlaceAlertType(context))
+            put("lastName", DrivePrefs.getLastPlaceAlertName(context))
+            put("cooldownMs", DrivePrefs.PLACE_ALERT_COOLDOWN_MS)
+        })
+    }
+
+    @PluginMethod
+    fun markPlacePromptShown(call: PluginCall) {
+        val type = call.getString("type") ?: "fuel"
+        val name = call.getString("name") ?: ""
+        val ts = call.getDouble("ts")?.toLong() ?: System.currentTimeMillis()
+        DrivePrefs.recordPlaceAlertShown(context, type, name, ts)
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun consumePendingPlaceAlert(call: PluginCall) {
+        val out = JSObject()
+        val alert = DrivePrefs.loadPendingPlaceAlert(context)
+        if (alert != null) {
+            DrivePrefs.clearPendingPlaceAlert(context)
+            out.put("alert", JSObject(alert.toString()))
+        }
+        call.resolve(out)
     }
 
     @PluginMethod

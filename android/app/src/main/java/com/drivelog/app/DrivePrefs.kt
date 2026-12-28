@@ -7,6 +7,8 @@ import org.json.JSONObject
 import java.io.File
 
 object DrivePrefs {
+    const val PLACE_ALERT_COOLDOWN_MS = 15 * 60 * 1000L
+
     private const val PREFS_NAME = "drivelog_native_prefs"
     private const val KEY_BT_ADDRESS = "target_bt_address"
     private const val KEY_BT_NAME = "target_bt_name"
@@ -17,6 +19,10 @@ object DrivePrefs {
     private const val KEY_FB_PROJECT_ID = "fb_project_id"
     private const val KEY_IS_TRACKING = "is_tracking_active"
     private const val KEY_HIPASS_AUTO_ENABLED = "hipass_auto_enabled"
+    private const val KEY_FUEL_STATION_ALERT_ENABLED = "fuel_station_alert_enabled"
+    private const val KEY_PLACE_ALERT_LAST_TS = "place_alert_last_ts"
+    private const val KEY_PLACE_ALERT_LAST_TYPE = "place_alert_last_type"
+    private const val KEY_PLACE_ALERT_LAST_NAME = "place_alert_last_name"
     private const val KEY_WIDGET_TODAY_KM = "widget_today_km"
     private const val KEY_WIDGET_TODAY_KEY = "widget_today_key"
     private const val KEY_WIDGET_WEEK_KM = "widget_week_km"
@@ -28,6 +34,7 @@ object DrivePrefs {
     private const val ACTIVE_TRIP_FILE = "drivelog_active_trip.json"
     private const val PENDING_TRIPS_FILE = "drivelog_pending_trips.json"
     private const val PENDING_HIPASS_FILE = "drivelog_pending_hipass.json"
+    private const val PENDING_PLACE_ALERT_FILE = "drivelog_pending_place_alert.json"
 
     private val fileLock = Any()
 
@@ -194,6 +201,74 @@ object DrivePrefs {
 
     fun isHipassAutoEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_HIPASS_AUTO_ENABLED, true)
+
+    // ===== 주유소·정비소·세차장 정차 알림 (웹 설정 ↔ 네이티브 공유) =====
+    fun setFuelStationAlertEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FUEL_STATION_ALERT_ENABLED, enabled).apply()
+    }
+
+    fun isFuelStationAlertEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FUEL_STATION_ALERT_ENABLED, true)
+
+    fun getLastPlaceAlertTs(context: Context): Long =
+        prefs(context).getLong(KEY_PLACE_ALERT_LAST_TS, 0L)
+
+    fun getLastPlaceAlertType(context: Context): String =
+        prefs(context).getString(KEY_PLACE_ALERT_LAST_TYPE, "") ?: ""
+
+    fun getLastPlaceAlertName(context: Context): String =
+        prefs(context).getString(KEY_PLACE_ALERT_LAST_NAME, "") ?: ""
+
+    /** 같은 종류/위치 15분 쿨다운을 웹(gasPromptCooldownUntil)과 네이티브가 함께 쓴다. */
+    fun recordPlaceAlertShown(
+        context: Context,
+        type: String,
+        name: String,
+        tsMs: Long = System.currentTimeMillis()
+    ) {
+        prefs(context).edit()
+            .putLong(KEY_PLACE_ALERT_LAST_TS, tsMs)
+            .putString(KEY_PLACE_ALERT_LAST_TYPE, type)
+            .putString(KEY_PLACE_ALERT_LAST_NAME, name)
+            .apply()
+    }
+
+    fun isPlaceAlertCoolingDown(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = getLastPlaceAlertTs(context)
+        return last > 0 && nowMs - last < PLACE_ALERT_COOLDOWN_MS
+    }
+
+    /** 알림 탭으로 앱이 열렸을 때 WebView가 바로 주유/정비/세차 입력 모달을 열 수 있도록 보관하는 대기 알림. */
+    fun setPendingPlaceAlert(context: Context, json: JSONObject) {
+        synchronized(fileLock) {
+            try {
+                File(context.applicationContext.filesDir, PENDING_PLACE_ALERT_FILE)
+                    .writeText(json.toString(), Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun loadPendingPlaceAlert(context: Context): JSONObject? {
+        synchronized(fileLock) {
+            return try {
+                val f = File(context.applicationContext.filesDir, PENDING_PLACE_ALERT_FILE)
+                if (!f.exists()) null else JSONObject(f.readText(Charsets.UTF_8))
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun clearPendingPlaceAlert(context: Context) {
+        synchronized(fileLock) {
+            try {
+                val f = File(context.applicationContext.filesDir, PENDING_PLACE_ALERT_FILE)
+                if (f.exists()) f.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun appendPendingHipass(context: Context, item: JSONObject): Boolean {
         synchronized(fileLock) {
