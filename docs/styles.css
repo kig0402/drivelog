@@ -189,6 +189,11 @@ button {
   padding: 10px 16px;
   background: linear-gradient(135deg, #1d4ed8, #2d7ff9);
   color: #ffffff;
+  transition: background 0.25s ease;
+}
+
+.live-banner.paused {
+  background: linear-gradient(135deg, #b45309, #f59e0b);
 }
 
 .live-banner-left {
@@ -196,6 +201,21 @@ button {
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.live-banner-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.live-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 
 .live-pulse {
@@ -206,6 +226,12 @@ button {
   box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7);
   animation: pulseRing 1.5s infinite;
   flex: none;
+}
+
+.live-banner.paused .live-pulse {
+  background: #fde68a;
+  animation: none;
+  box-shadow: none;
 }
 
 @keyframes pulseRing {
@@ -219,22 +245,50 @@ button {
   font-weight: 700;
 }
 
+.live-paused-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: -0.2px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
 .live-banner-stats {
   font-size: 12px;
   opacity: 0.92;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
+.live-pause-btn,
 .live-stop-btn {
   flex: none;
   border: none;
   border-radius: 999px;
-  padding: 7px 14px;
+  padding: 7px 12px;
   background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
   font-size: 12.5px;
   font-weight: 700;
-  backdrop-filter: blur(4px);
+  white-space: nowrap;
+}
+
+.live-pause-btn {
+  background: rgba(255, 255, 255, 0.9);
+  color: #1d4ed8;
+}
+
+.live-pause-btn.resume {
+  background: #ffffff;
+  color: #b45309;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18);
 }
 
 /* Main Scrollable Area */

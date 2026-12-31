@@ -60,6 +60,8 @@ class DriveTrackingService : Service() {
         const val ACTION_START_AUTO = "com.drivelog.app.ACTION_START_AUTO"
         const val ACTION_START_MANUAL = "com.drivelog.app.ACTION_START_MANUAL"
         const val ACTION_STOP_AND_SAVE = "com.drivelog.app.ACTION_STOP_AND_SAVE"
+        const val ACTION_PAUSE = "com.drivelog.app.ACTION_PAUSE"
+        const val ACTION_RESUME = "com.drivelog.app.ACTION_RESUME"
 
         const val BROADCAST_TRIP_FINISHED = "com.drivelog.app.TRIP_FINISHED"
         const val BROADCAST_LIVE_UPDATE = "com.drivelog.app.LIVE_UPDATE"
@@ -127,6 +129,31 @@ class DriveTrackingService : Service() {
         var currentBtName: String = ""
             private set
 
+        // 일시정지 상태: 일시정지 중에는 GPS 수집·이동거리·경로 포인트·정차 감지를 멈추고
+        // 주행 시간에서도 일시정지 구간을 제외한다(pausedMsTotal + 현재 진행 중인 일시정지).
+        @Volatile
+        var isPaused: Boolean = false
+            private set
+
+        @Volatile
+        var pausedMsTotal: Long = 0L
+            private set
+
+        @Volatile
+        var pausedAtMs: Long = 0L
+            private set
+
+        private fun elapsedMsAt(nowMs: Long): Long {
+            if (!isRunning || currentStartTimeMs <= 0L) return 0L
+            val effectiveEnd = if (isPaused && pausedAtMs > 0L) pausedAtMs else nowMs
+            return (effectiveEnd - currentStartTimeMs - pausedMsTotal).coerceAtLeast(0L)
+        }
+
+        private fun pausedMsAt(nowMs: Long): Long {
+            val ongoing = if (isPaused && pausedAtMs > 0L) (nowMs - pausedAtMs).coerceAtLeast(0L) else 0L
+            return pausedMsTotal + ongoing
+        }
+
         private val pointsLock = Any()
         private val livePoints = mutableListOf<DoubleArray>() // [lat, lng, tsMs, speedKmh, accuracyM]
 
@@ -146,9 +173,11 @@ class DriveTrackingService : Service() {
                 }
             }
             val nowMs = System.currentTimeMillis()
-            val elapsedSec = if (isRunning && currentStartTimeMs > 0) ((nowMs - currentStartTimeMs) / 1000L).coerceAtLeast(0L) else 0L
+            val elapsedSec = elapsedMsAt(nowMs) / 1000L
             return JSONObject().apply {
                 put("active", isRunning)
+                put("paused", isPaused)
+                put("pausedMs", pausedMsAt(nowMs))
                 put("tripId", currentTripId)
                 put("startTimeMs", currentStartTimeMs)
                 put("elapsedSec", elapsedSec)
@@ -189,7 +218,10 @@ class DriveTrackingService : Service() {
         override fun run() {
             if (!isRunning) return
             // 정차 중에는 GPS 콜백이 뜸해도 3초마다 마지막 좌표로 1분 정차(또는 정비소 즉시 감지)를 확인한다.
-            lastFixLocation?.let { try { maybeDetectPlaceStop(it, System.currentTimeMillis()) } catch (_: Exception) {} }
+            // 일시정지 중에는 정차 감지도 멈춘다.
+            if (!isPaused) {
+                lastFixLocation?.let { try { maybeDetectPlaceStop(it, System.currentTimeMillis()) } catch (_: Exception) {} }
+            }
             updateNotification()
             sendLiveUpdateBroadcast()
             mainHandler.postDelayed(this, 3000L)
@@ -210,6 +242,15 @@ class DriveTrackingService : Service() {
         if (action == ACTION_STOP_AND_SAVE) {
             stopAndSaveTrip()
             return START_NOT_STICKY
+        }
+
+        if (action == ACTION_PAUSE || action == ACTION_RESUME) {
+            if (!isRunning) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            if (action == ACTION_PAUSE) pauseTracking() else resumeTracking()
+            return START_STICKY
         }
 
         if (action == ACTION_START_AUTO || action == ACTION_START_MANUAL) {
@@ -244,6 +285,9 @@ class DriveTrackingService : Service() {
         currentMaxSpeedKmh = 0.0
         currentSource = source
         currentBtName = btName
+        isPaused = false
+        pausedMsTotal = 0L
+        pausedAtMs = 0L
         lastAcceptedLocation = null
         rawPointCount = 0
         checkpointCounter = 0
@@ -283,6 +327,9 @@ class DriveTrackingService : Service() {
         currentSource = cp.optString("source", "bluetooth")
         currentBtName = cp.optString("btDeviceName", "")
         rawPointCount = cp.optInt("rawPointCount", 0)
+        pausedMsTotal = cp.optLong("pausedMsTotal", 0L)
+        isPaused = cp.optBoolean("paused", false)
+        pausedAtMs = if (isPaused) cp.optLong("pausedAtMs", System.currentTimeMillis()) else 0L
 
         synchronized(pointsLock) {
             livePoints.clear()
@@ -308,10 +355,10 @@ class DriveTrackingService : Service() {
         isRunning = true
         acquireWakeLock()
         startForegroundSafe()
-        startLocationUpdates()
+        if (!isPaused) startLocationUpdates()
         mainHandler.removeCallbacks(notifTicker)
         mainHandler.postDelayed(notifTicker, 3000L)
-        Log.i(TAG, "Restored START_STICKY drive tracking id=$currentTripId points=${livePoints.size}")
+        Log.i(TAG, "Restored START_STICKY drive tracking id=$currentTripId points=${livePoints.size} paused=$isPaused")
     }
 
     private fun startForegroundSafe() {
@@ -373,7 +420,7 @@ class DriveTrackingService : Service() {
     }
 
     private fun onNewLocation(loc: Location) {
-        if (!isRunning) return
+        if (!isRunning || isPaused) return
         rawPointCount++
 
         // 1. Accuracy filter: ignore inaccurate GPS readings (> 25m)
@@ -456,6 +503,8 @@ class DriveTrackingService : Service() {
         DrivePrefs.setTrackingActive(this, false)
 
         val endTimeMs = System.currentTimeMillis()
+        // 일시정지 상태에서 종료해도 진행 중이던 일시정지 구간까지 합산해 주행 시간에서 뺀다.
+        val finalPausedMs = pausedMsAt(endTimeMs)
         val pointsCopy: List<DoubleArray> = synchronized(pointsLock) {
             livePoints.toList()
         }
@@ -465,7 +514,7 @@ class DriveTrackingService : Service() {
         DrivePrefs.clearActiveTripCheckpoint(this)
 
         if (wasRunning && pointsCopy.size >= 2 && currentDistanceMeters >= 50.0) {
-            val durationSec = ((endTimeMs - currentStartTimeMs) / 1000L).coerceAtLeast(1L)
+            val durationSec = ((endTimeMs - currentStartTimeMs - finalPausedMs) / 1000L).coerceAtLeast(1L)
             val distKm = currentDistanceMeters / 1000.0
             val avgSpeedKmh = if (durationSec > 0) (distKm / (durationSec / 3600.0)) else 0.0
 
@@ -475,6 +524,7 @@ class DriveTrackingService : Service() {
                 put("startTime", formatLocalIso(currentStartTimeMs))
                 put("endTime", formatLocalIso(endTimeMs))
                 put("durationSec", durationSec)
+                put("pausedMs", finalPausedMs)
                 put("distanceKm", Math.round(distKm * 100.0) / 100.0)
                 put("avgSpeedKmh", Math.round(avgSpeedKmh * 10.0) / 10.0)
                 put("maxSpeedKmh", Math.round(currentMaxSpeedKmh * 10.0) / 10.0)
@@ -522,14 +572,62 @@ class DriveTrackingService : Service() {
                 stopForegroundCompat()
                 stopSelf()
             }
+            resetPauseState()
             return
         } else {
             Log.i(TAG, "Trip discarded (too short: points=${pointsCopy.size}, dist=${"%.1f".format(currentDistanceMeters)}m)")
+            resetPauseState()
             sendLiveUpdateBroadcast()
             releaseWakeLock()
             stopForegroundCompat()
             stopSelf()
         }
+    }
+
+    private fun resetPauseState() {
+        isPaused = false
+        pausedAtMs = 0L
+        pausedMsTotal = 0L
+    }
+
+    /**
+     * 일시정지: GPS 업데이트·정차 감지를 멈추고 주행 시간을 고정한다.
+     * 서비스는 포그라운드 상태로 유지되어 알림에서 바로 재개하거나 주행을 종료할 수 있다.
+     * 같은 tripId·거리·경로 포인트를 그대로 이어 가고, 재개를 누르면 누적 일시정지 시간(pausedMsTotal)만큼
+     * 주행 시간에서 제외한 채 같은 주행 세션으로 돌아온다.
+     */
+    private fun pauseTracking() {
+        if (!isRunning || isPaused) return
+        isPaused = true
+        pausedAtMs = System.currentTimeMillis()
+        stopLocationUpdates()
+        placeStopAnchor = null
+        lastFixLocation = null
+        currentSpeedKmh = 0.0
+        saveCheckpoint()
+        updateNotification()
+        sendLiveUpdateBroadcast()
+        Log.i(TAG, "Paused drive tracking id=$currentTripId elapsedMs=${elapsedMsAt(System.currentTimeMillis())}")
+    }
+
+    /**
+     * 재개: 경과한 일시정지를 pausedMsTotal에 누적하고 같은 주행 세션으로 GPS 기록을 다시 시작한다.
+     * 재개 직후 첫 좌표는 lastAcceptedLocation=null 로 받아 새 기준점(origin)이 되므로
+     * 일시정지 전 좌표와의 사이에 거리 합산·직선 점프가 생기지 않는다.
+     */
+    private fun resumeTracking() {
+        if (!isRunning || !isPaused) return
+        val now = System.currentTimeMillis()
+        if (pausedAtMs > 0L) pausedMsTotal += (now - pausedAtMs).coerceAtLeast(0L)
+        pausedAtMs = 0L
+        isPaused = false
+        lastAcceptedLocation = null
+        currentSpeedKmh = 0.0
+        startLocationUpdates()
+        saveCheckpoint()
+        updateNotification()
+        sendLiveUpdateBroadcast()
+        Log.i(TAG, "Resumed drive tracking id=$currentTripId pausedTotalMs=$pausedMsTotal")
     }
 
     private fun stopLocationUpdates() {
@@ -554,6 +652,9 @@ class DriveTrackingService : Service() {
             put("source", currentSource)
             put("btDeviceName", currentBtName)
             put("rawPointCount", rawPointCount)
+            put("paused", isPaused)
+            put("pausedMsTotal", pausedMsTotal)
+            put("pausedAtMs", pausedAtMs)
             val arr = JSONArray()
             synchronized(pointsLock) {
                 for (p in livePoints) {
@@ -621,19 +722,36 @@ class DriveTrackingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val elapsedSec = if (currentStartTimeMs > 0) ((System.currentTimeMillis() - currentStartTimeMs) / 1000L).coerceAtLeast(0L) else 0L
+        val elapsedSec = elapsedMsAt(System.currentTimeMillis()) / 1000L
         val mins = elapsedSec / 60
         val secs = elapsedSec % 60
         val distKm = currentDistanceMeters / 1000.0
         val modeLabel = if (currentSource == "bluetooth") "자동 기록" else "수동 기록"
-        val contentText = String.format(
-            Locale.KOREA,
-            "%s · %.2f km · %02d:%02d · %.0f km/h",
-            modeLabel, distKm, mins, secs, currentSpeedKmh
+        val contentText = if (isPaused) {
+            String.format(
+                Locale.KOREA,
+                "⏸ 일시정지 중 · %s · %.2f km · %02d:%02d",
+                modeLabel, distKm, mins, secs
+            )
+        } else {
+            String.format(
+                Locale.KOREA,
+                "%s · %.2f km · %02d:%02d · %.0f km/h",
+                modeLabel, distKm, mins, secs, currentSpeedKmh
+            )
+        }
+        val title = if (isPaused) "드라이브로그 · 주행 일시정지 중" else "드라이브로그 · 주행 기록 중"
+
+        val togglePauseIntent = Intent(this, DriveTrackingService::class.java).apply {
+            action = if (isPaused) ACTION_RESUME else ACTION_PAUSE
+        }
+        val togglePausePending = PendingIntent.getService(
+            this, 4, togglePauseIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("드라이브로그 · 주행 기록 중")
+            .setContentTitle(title)
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_stat_drive)
             .setOngoing(true)
@@ -641,6 +759,7 @@ class DriveTrackingService : Service() {
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPending)
+            .addAction(0, if (isPaused) "재개" else "일시정지", togglePausePending)
             .addAction(0, "주행 종료", stopPending)
             .build()
     }
@@ -694,6 +813,7 @@ class DriveTrackingService : Service() {
         mainHandler.removeCallbacks(notifTicker)
         stopLocationUpdates()
         releaseWakeLock()
+        if (!isRunning) resetPauseState()
         serviceScope.cancel()
         super.onDestroy()
     }
