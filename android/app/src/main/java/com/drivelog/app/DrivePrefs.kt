@@ -31,6 +31,9 @@ object DrivePrefs {
     private const val KEY_WIDGET_MONTH_KM = "widget_month_km"
     private const val KEY_WIDGET_MONTH_KEY = "widget_month_key"
     private const val KEY_WIDGET_UPDATED_AT = "widget_updated_at"
+    private const val KEY_CARE_ALERTS_JSON = "care_alerts_json"
+    private const val KEY_CARE_NOTIF_STATE_JSON = "care_notif_state_json"
+    private const val KEY_CARE_NOTIF_ENABLED = "care_notif_enabled"
 
     private const val ACTIVE_TRIP_FILE = "drivelog_active_trip.json"
     private const val PENDING_TRIPS_FILE = "drivelog_pending_trips.json"
@@ -226,6 +229,28 @@ object DrivePrefs {
             }
         }
     }
+
+    // ===== 소모품·케어 푸시 알림 (v1.0.49) =====
+    fun saveCareAlertsJson(context: Context, json: String) {
+        prefs(context).edit().putString(KEY_CARE_ALERTS_JSON, json).apply()
+    }
+
+    fun loadCareAlertsJson(context: Context): String =
+        prefs(context).getString(KEY_CARE_ALERTS_JSON, "") ?: ""
+
+    fun saveCareNotifState(context: Context, json: String) {
+        prefs(context).edit().putString(KEY_CARE_NOTIF_STATE_JSON, json).apply()
+    }
+
+    fun loadCareNotifState(context: Context): String =
+        prefs(context).getString(KEY_CARE_NOTIF_STATE_JSON, "") ?: ""
+
+    fun setCareNotifEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CARE_NOTIF_ENABLED, enabled).apply()
+    }
+
+    fun isCareNotifEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CARE_NOTIF_ENABLED, true)
 
     // ===== 주유소·정비소·세차장 정차 알림 (웹 설정 ↔ 네이티브 공유) =====
     fun setFuelStationAlertEnabled(context: Context, enabled: Boolean) {

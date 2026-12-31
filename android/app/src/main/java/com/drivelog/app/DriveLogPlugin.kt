@@ -229,6 +229,45 @@ class DriveLogPlugin : Plugin() {
         call.resolve(out)
     }
 
+    /**
+     * 웹의 케어 알림 목록(주요 소모품 ≥85%, 소소한 소모품 ≥85%, 직접 등록 알림 D-7 이내)을 받아
+     * SharedPreferences 에 저장하고, 신규 임박·기한 초과 진입 시 즉시 1회 알림 + 매일 오전 9시경 점검을 예약한다 (v1.0.49).
+     */
+    @PluginMethod
+    fun syncCareNotifications(call: PluginCall) {
+        val alertsArray = call.getArray("alerts")
+        val enabled = call.getBoolean("enabled") ?: true
+        val normalized = JSONArray()
+        if (alertsArray != null) {
+            for (i in 0 until alertsArray.length()) {
+                val obj = alertsArray.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                if (id.isBlank()) continue
+                val dueStatus = if (obj.optString("dueStatus", "") == CareReminderHelper.DUE_OVERDUE) {
+                    CareReminderHelper.DUE_OVERDUE
+                } else {
+                    CareReminderHelper.DUE_SOON
+                }
+                normalized.put(JSONObject().apply {
+                    put("id", id)
+                    put("kind", obj.optString("kind", ""))
+                    put("title", obj.optString("title", ""))
+                    put("body", obj.optString("body", ""))
+                    put("dueStatus", dueStatus)
+                    put("priority", obj.optInt("priority", 0))
+                })
+            }
+        }
+        try {
+            CareReminderHelper.handleSync(context, normalized.toString(), enabled)
+        } catch (_: Exception) {
+        }
+        call.resolve(JSObject().apply {
+            put("synced", normalized.length())
+            put("enabled", enabled)
+        })
+    }
+
     @PluginMethod
     fun requestRequiredPermissions(call: PluginCall) {
         val act = activity

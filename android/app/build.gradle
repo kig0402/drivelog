@@ -9,8 +9,8 @@ android {
         applicationId "com.drivelog.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 14
-        versionName "1.0.47"
+        versionCode 15
+        versionName "1.0.49"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 

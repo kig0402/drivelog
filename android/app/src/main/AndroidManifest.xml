@@ -64,6 +64,19 @@
             </intent-filter>
         </activity>
 
+        <!-- v1.0.49: 소모품·케어 알림 — 매일 오전 9시경 로컬 점검 + 재부팅/시각 변경 시 재등록 -->
+        <receiver
+            android:name=".CareReminderReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Native BroadcastReceiver: detects Car Bluetooth ACL_CONNECTED / ACL_DISCONNECTED even when app is closed -->
         <receiver
             android:name=".BluetoothDriveReceiver"
