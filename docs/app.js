@@ -113,6 +113,7 @@
   let activeTab = 'today';
   let todayDateKey = toDateKey(new Date());
   let selectedTodayTripId = null;
+  let lastCareNotifPayloadJson = '';
 
   let carSubTab = 'consumables'; // 'consumables' | 'fuel' | 'maintenance' | 'wash'
   let editingCarProfile = false;
@@ -209,6 +210,7 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
     } catch {}
     syncWidgetStatsToNative();
+    syncCareNotificationsToNative();
     if (!skipCloud) scheduleFirebaseSync();
   }
 
@@ -3150,6 +3152,7 @@
       await syncNativePlaceAlertState();
       await consumePendingPlaceAlertAndOpen();
       await consumePendingOpenActionAndOpen();
+      syncCareNotificationsToNative(true);
     } catch (e) {
       console.warn('[DriveLog] Native init warning:', e);
     }
@@ -3312,15 +3315,29 @@
   // open_tab=ledger / open_action=add_other_hipass 를 pending으로 보관하고, 웹이 이를 소비해
   // 차계부 → 기타 등록 모달(항목명 '통행료·하이패스' 프리필)을 바로 연다.
   // 구 APK(consumePendingOpenAction 없음)·일반 브라우저 실행에는 아무 영향이 없다.
-  const NATIVE_OPEN_TAB_MAP = { ledger: 'car', car: 'car' };
+  const NATIVE_OPEN_TAB_MAP = { ledger: 'car', car: 'car', care: 'care' };
 
   function handleNativeOpenAction(action) {
     if (!action || typeof action !== 'object') return;
     const rawTab = String(action.open_tab || '').trim();
     const openAction = String(action.open_action || '').trim();
-    if (NATIVE_OPEN_TAB_MAP[rawTab] === 'car' && openAction === 'add_other_hipass') {
+    const mappedTab = NATIVE_OPEN_TAB_MAP[rawTab];
+    if (mappedTab === 'car' && openAction === 'add_other_hipass') {
       openOtherModalForHipassNotice();
+    } else if (mappedTab === 'care') {
+      openCareTabFromNative();
     }
+  }
+
+  // v1.0.49: 소모품·케어 푸시 알림 탭 → 케어알림 탭으로 바로 이동
+  function openCareTabFromNative() {
+    activeTab = 'care';
+    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === activeTab));
+    document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${activeTab}`));
+    renderCareTab();
+    const mainEl = document.getElementById('appMain');
+    if (mainEl) mainEl.scrollTop = 0;
+    try { window.scrollTo(0, 0); } catch (_) {}
   }
 
   function openOtherModalForHipassNotice() {
@@ -4517,6 +4534,7 @@
     document.getElementById('chkCareNotifEnabled')?.addEventListener('change', (e) => {
       settings.careNotifEnabled = e.target.checked;
       saveSettings();
+      syncCareNotificationsToNative(true);
       showToast(settings.careNotifEnabled ? '소모품·케어 알림을 켰습니다.' : '소모품·케어 알림을 껐습니다.');
     });
     document.getElementById('chkFuelStationAlert')?.addEventListener('change', (e) => {
@@ -5226,7 +5244,10 @@
           id: `cons_${c.id}`,
           kind: 'consumable',
           targetId: c.id,
+          icon: '⚙️',
+          sourceLabel: '주요 소모품',
           title: `${c.name} (${store.car.name || '내 자동차'})`,
+          notifTitle: c.name,
           subtitle: parts.join(' · ') || '교체 시기가 도래했습니다.',
           badgeText: `${st.percent}%`,
           severity: st.severity,
@@ -5236,7 +5257,41 @@
       }
     });
 
-    // 2. Custom alerts (D-7 이내 또는 경과)
+    // 2. 소소한 소모품 (v1.0.49): lastDoneDate 기록이 있고 진행률 85% 이상(임박) 또는 100% 초과(기한 초과)만
+    //    미기록 항목은 스팸 방지를 위해 제외한다.
+    getLightCareItems().forEach((item) => {
+      if (!item || !item.id || !item.lastDoneDate) return;
+      const st = getLightCareStatus(item, today);
+      if (!st.hasRecord) return;
+      const pct = Math.round(st.ratio * 100);
+      const isOverdue = st.status === 'overdue' || st.ratio > 1;
+      const isSoon = !isOverdue && st.ratio >= 0.85;
+      if (!isOverdue && !isSoon) return;
+      const parts = [];
+      if (st.remainingDays !== null) {
+        parts.push(st.remainingDays >= 0 ? `잔여 ${st.remainingDays}일` : `${Math.abs(st.remainingDays)}일 초과`);
+      }
+      if (st.remainingKm !== null) {
+        parts.push(st.remainingKm >= 0 ? `잔여 ${formatNumber(st.remainingKm)}km` : `${formatNumber(Math.abs(st.remainingKm))}km 초과`);
+      }
+      const severity = isOverdue ? 'overdue' : 'soon';
+      alerts.push({
+        id: `lightcare_${item.id}`,
+        kind: 'lightcare',
+        targetId: item.id,
+        icon: item.icon || '🔧',
+        sourceLabel: '소소한 소모품',
+        title: item.name,
+        notifTitle: item.name,
+        subtitle: parts.join(' · ') || (isOverdue ? '교체·점검 시기가 지났습니다.' : '교체·점검 시기가 다가옵니다.'),
+        badgeText: `${pct}%`,
+        severity,
+        priority: isOverdue ? 96 + Math.min(40, pct - 100) : 76 + Math.min(14, pct - 85),
+        actionLabel: '오늘 완료'
+      });
+    });
+
+    // 3. Custom alerts (D-7 이내 또는 경과)
     (store.customAlerts || []).forEach((a) => {
       if (!a.date) return;
       const dDay = daysBetweenISO(today, a.date);
@@ -5246,7 +5301,10 @@
           id: `custom_${a.id}`,
           kind: 'custom',
           targetId: a.id,
+          icon: '🗓️',
+          sourceLabel: '직접 등록 알림',
           title: a.title,
+          notifTitle: a.title,
           subtitle: `${formatDotDate(a.date)} 예정${a.repeatMonths > 0 ? ` · ${a.repeatMonths}개월 반복` : ''}${a.memo ? ` — ${a.memo}` : ''}`,
           badgeText,
           severity: dDay <= 0 ? 'overdue' : 'soon',
@@ -5257,6 +5315,36 @@
     });
 
     return alerts.sort((a, b) => b.priority - a.priority);
+  }
+
+  // v1.0.49: 폰 푸시 알림 동기화 — 알림 대상 최소 필드만 네이티브로 넘긴다 (구 APK·브라우저는 무시).
+  function buildCareNotificationPayload() {
+    const alerts = buildCareAlerts();
+    return {
+      enabled: settings.careNotifEnabled !== false,
+      alerts: alerts.map((al) => ({
+        id: String(al.id),
+        kind: String(al.kind || ''),
+        title: String(al.notifTitle || al.title || ''),
+        body: String(al.subtitle || ''),
+        dueStatus: al.severity === 'overdue' ? 'overdue' : 'soon',
+        priority: Math.round(Number(al.priority) || 0)
+      }))
+    };
+  }
+
+  function syncCareNotificationsToNative(force = false) {
+    const np = nativePlugin();
+    if (!np || typeof np.syncCareNotifications !== 'function') return;
+    try {
+      const payload = buildCareNotificationPayload();
+      const json = JSON.stringify(payload);
+      if (!force && json === lastCareNotifPayloadJson) return;
+      lastCareNotifPayloadJson = json;
+      np.syncCareNotifications(payload);
+    } catch (e) {
+      console.warn('[DriveLog] syncCareNotifications failed:', e);
+    }
   }
 
   function completeCustomAlert(alertId) {
@@ -5292,18 +5380,21 @@
         <div class="card empty-state" style="padding:20px 14px;">
           <div class="empty-state-icon">✅</div>
           <div class="empty-state-title">모든 항목이 양호한 상태입니다</div>
-          <div class="empty-state-desc">소모품 교체 임박(85%↑) 또는 등록된 알림 D-7 이내 시 여기에 표시됩니다.</div>
+          <div class="empty-state-desc">주요·소소한 소모품 교체 임박(85%↑) 또는 등록된 알림 D-7 이내 시 여기에 표시됩니다.</div>
         </div>
       ` : alerts.map((al) => `
-        <div class="care-alert-card ${al.severity}">
+        <div class="care-alert-card ${al.severity}" data-care-id="${escapeHtml(al.id)}" data-care-kind="${escapeHtml(al.kind)}">
           <div style="min-width:0;flex:1;">
             <div style="display:flex;align-items:center;gap:6px;">
               <span class="care-alert-badge ${al.severity}">${escapeHtml(al.badgeText)}</span>
               <strong style="font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(al.title)}</strong>
             </div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${escapeHtml(al.subtitle)}</div>
+            <div class="care-alert-sub-row">
+              <span class="care-alert-kind ${escapeHtml(al.kind)}">${escapeHtml(`${al.icon ? al.icon + ' ' : ''}${al.sourceLabel || ''}`)}</span>
+              <span style="font-size:11.5px;color:var(--muted);">${escapeHtml(al.subtitle)}</span>
+            </div>
           </div>
-          <button type="button" class="btn-primary btn-sm" data-care-action="${escapeHtml(al.id)}" data-care-kind="${al.kind}" data-care-target="${escapeHtml(al.targetId)}">${al.actionLabel}</button>
+          <button type="button" class="btn-primary btn-sm" data-care-action="${escapeHtml(al.id)}" data-care-kind="${escapeHtml(al.kind)}" data-care-target="${escapeHtml(al.targetId)}">${al.actionLabel}</button>
         </div>
       `).join('')}
     `;
@@ -5317,6 +5408,8 @@
           if (cons && confirm(`'${cons.name}'을(를) 오늘 날짜(${formatDotDate(toDateKey(new Date()))})와 현재 주행거리(${formatNumber(store.car.odometer)}km)로 교체 등록하시겠습니까?`)) {
             replaceConsumableNow(targetId);
           }
+        } else if (kind === 'lightcare') {
+          completeLightCareNow(targetId);
         } else if (kind === 'custom') {
           completeCustomAlert(targetId);
         }
@@ -5324,6 +5417,7 @@
     });
 
     renderLightCareSection();
+    syncCareNotificationsToNative();
   }
 
   // ==================== Light Care (소소한 소모품 · 관리, v1.0.48) ====================

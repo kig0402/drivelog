@@ -2262,7 +2262,32 @@ button {
 .care-alert-badge.overdue { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
 .care-alert-badge.soon { background: rgba(245, 158, 11, 0.16); color: #d97706; }
 
+/* v1.0.49: 주요/소소한 소모품·직접 등록 구분 배지 */
+.care-alert-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.care-alert-kind {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  white-space: nowrap;
+  background: var(--line);
+  color: var(--muted);
+}
+
+.care-alert-kind.consumable { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
+.care-alert-kind.lightcare { background: rgba(16, 185, 129, 0.13); color: #059669; }
+.care-alert-kind.custom { background: rgba(139, 92, 246, 0.12); color: #7c3aed; }
+
 /* ==================== Light Care (소소한 소모품 · 관리) ==================== */
+
 .lc-count {
   font-size: 11.5px;
   font-weight: 700;
