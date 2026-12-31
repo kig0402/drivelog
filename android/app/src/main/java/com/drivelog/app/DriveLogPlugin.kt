@@ -392,6 +392,31 @@ class DriveLogPlugin : Plugin() {
         }
     }
 
+    // 주행 일시정지/재개: 같은 주행 세션을 유지한 채 GPS 수집·시간만 멈춘다 (v1.0.46)
+    @PluginMethod
+    fun setDrivePaused(call: PluginCall) {
+        val paused = call.getBoolean("paused") ?: true
+        if (!DriveTrackingService.isRunning) {
+            call.resolve(JSObject().apply {
+                put("paused", false)
+                put("applied", false)
+            })
+            return
+        }
+        val intent = Intent(context, DriveTrackingService::class.java).apply {
+            action = if (paused) DriveTrackingService.ACTION_PAUSE else DriveTrackingService.ACTION_RESUME
+        }
+        try {
+            context.startService(intent)
+            call.resolve(JSObject().apply {
+                put("paused", paused)
+                put("applied", true)
+            })
+        } catch (e: Exception) {
+            call.reject("Failed to change drive pause state: ${e.message}")
+        }
+    }
+
     @PluginMethod
     fun getTrackingStatus(call: PluginCall) {
         val snap = DriveTrackingService.getLiveSnapshot()

@@ -121,6 +121,9 @@
   // Live tracking state (native or browser fallback)
   let liveState = {
     active: false,
+    paused: false,
+    pausedAtMs: 0,
+    pausedMs: 0,
     source: 'manual',
     startTimeMs: 0,
     elapsedSec: 0,
@@ -2744,17 +2747,86 @@
   }
 
   // ==================== Native & Browser Live Drive Control ====================
+  // 새 APK(v1.0.46+)의 네이티브 스냅샷에는 paused 필드가 있다. 구 APK(v1.0.45 이하) 스냅샷에는
+  // 없으므로 그 경우 일시정지 버튼을 숨겨 기존 동작(항상 기록)을 그대로 유지한다.
+  let nativePauseSupported = true;
+
+  function isPauseSupported() {
+    return !nativePlugin() || nativePauseSupported;
+  }
+
   function updateLiveBannerUI() {
     const banner = document.getElementById('liveBanner');
     if (!liveState.active) {
       banner.classList.add('hidden');
+      banner.classList.remove('paused');
       return;
     }
     banner.classList.remove('hidden');
-    const title = liveState.source === 'bluetooth' ? '🔵 차량 블루투스 자동 주행 기록 중' : '🚗 주행 기록 중';
-    document.getElementById('liveBannerTitle').textContent = title;
+    const paused = Boolean(liveState.paused);
+    banner.classList.toggle('paused', paused);
+
+    const titleEl = document.getElementById('liveBannerTitle');
+    const badgeEl = document.getElementById('livePausedBadge');
+    if (titleEl) {
+      titleEl.textContent = liveState.source === 'bluetooth' ? '🔵 차량 블루투스 자동 주행 기록 중' : '🚗 주행 기록 중';
+      titleEl.classList.toggle('hidden', paused);
+    }
+    if (badgeEl) badgeEl.classList.toggle('hidden', !paused);
+
+    const pauseBtn = document.getElementById('btnPauseLive');
+    if (pauseBtn) {
+      pauseBtn.classList.toggle('hidden', !isPauseSupported());
+      pauseBtn.textContent = paused ? '▶ 재개' : '⏸ 일시정지';
+      pauseBtn.classList.toggle('resume', paused);
+      pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    }
+
+    const speedKmh = paused ? 0 : Math.round(liveState.currentSpeedKmh || 0);
     document.getElementById('liveBannerStats').textContent =
-      `${Number(liveState.distanceKm || 0).toFixed(2)} km · ${formatClockMMSS(liveState.elapsedSec)} · ${Math.round(liveState.currentSpeedKmh || 0)} km/h`;
+      `${Number(liveState.distanceKm || 0).toFixed(2)} km · ${formatClockMMSS(liveState.elapsedSec)} · ${speedKmh} km/h`;
+  }
+
+  function computeBrowserElapsedSec() {
+    if (!liveState.startTimeMs) return 0;
+    const refEnd = liveState.paused && liveState.pausedAtMs ? liveState.pausedAtMs : Date.now();
+    const pausedMs = Number(liveState.pausedMs || 0);
+    return Math.max(0, Math.round((refEnd - liveState.startTimeMs - pausedMs) / 1000));
+  }
+
+  async function togglePauseDrive() {
+    if (!liveState.active) return;
+    const np = nativePlugin();
+    const next = !liveState.paused;
+
+    if (np) {
+      if (!isPauseSupported()) {
+        showToast('최신 앱(v1.0.46)을 설치하면 일시정지를 사용할 수 있습니다.');
+        return;
+      }
+      try {
+        const res = await np.setDrivePaused({ paused: next });
+        if (res && res.applied === false) {
+          liveState.active = false;
+          liveState.paused = false;
+          updateLiveBannerUI();
+          showToast('주행 기록이 이미 종료되었습니다.');
+          return;
+        }
+      } catch (e) {
+        showToast('일시정지 전환 오류: ' + (e?.message || e));
+        return;
+      }
+    } else if (next) {
+      pauseBrowserFallbackDrive();
+    } else {
+      resumeBrowserFallbackDrive();
+    }
+
+    liveState.paused = next;
+    if (next) liveState.currentSpeedKmh = 0;
+    updateLiveBannerUI();
+    showToast(next ? '주행을 일시정지했습니다. 재개를 누르면 이어서 기록합니다.' : '주행을 재개했습니다.');
   }
 
   async function toggleManualDrive() {
@@ -2779,10 +2851,12 @@
       try {
         await np.startManualDrive();
         liveState.active = true;
+        liveState.paused = false;
         liveState.source = 'manual';
         liveState.startTimeMs = Date.now();
         liveState.elapsedSec = 0;
         liveState.distanceKm = 0;
+        liveState.currentSpeedKmh = 0;
         updateLiveBannerUI();
         renderTodayTab();
         showToast('백그라운드 GPS 주행 기록을 시작했습니다.');
@@ -2795,29 +2869,14 @@
     }
   }
 
-  function startBrowserFallbackDrive() {
-    if (!navigator.geolocation) {
-      showToast('이 브라우저에서는 GPS를 지원하지 않습니다.');
-      return;
+  function startBrowserFallbackWatch() {
+    if (liveState.browserWatchId !== null) {
+      try { navigator.geolocation.clearWatch(liveState.browserWatchId); } catch {}
+      liveState.browserWatchId = null;
     }
-    liveState.active = true;
-    liveState.source = 'manual';
-    liveState.startTimeMs = Date.now();
-    liveState.elapsedSec = 0;
-    liveState.distanceKm = 0;
-    liveState.odoSyncOffsetKm = 0;
-    liveState.currentSpeedKmh = 0;
-    liveState.maxSpeedKmh = 0;
-    liveState.points = [];
-    liveState.lastBrowserPt = null;
-
-    liveState.browserTimerId = setInterval(() => {
-      liveState.elapsedSec = Math.round((Date.now() - liveState.startTimeMs) / 1000);
-      updateLiveBannerUI();
-    }, 1000);
-
     liveState.browserWatchId = navigator.geolocation.watchPosition(
       (pos) => {
+        if (!liveState.active || liveState.paused) return;
         const nextPt = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
@@ -2838,6 +2897,59 @@
       (err) => console.warn('Geolocation error:', err.message),
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
     );
+  }
+
+  function pauseBrowserFallbackDrive() {
+    if (!liveState.active || liveState.paused) return;
+    liveState.paused = true;
+    liveState.pausedAtMs = Date.now();
+    if (liveState.browserWatchId !== null) {
+      try { navigator.geolocation.clearWatch(liveState.browserWatchId); } catch {}
+      liveState.browserWatchId = null;
+    }
+    liveState.currentSpeedKmh = 0;
+    liveState.elapsedSec = computeBrowserElapsedSec();
+    updateLiveBannerUI();
+  }
+
+  function resumeBrowserFallbackDrive() {
+    if (!liveState.active || !liveState.paused) return;
+    const now = Date.now();
+    liveState.pausedMs = Number(liveState.pausedMs || 0) + Math.max(0, now - (liveState.pausedAtMs || now));
+    liveState.pausedAtMs = 0;
+    liveState.paused = false;
+    // 재개 직후 첫 좌표는 거리 계산 없이 새 기준점(origin)으로 삼는다 (일시정지 동안 위치가 달라져도 직선 점프 없음)
+    liveState.lastBrowserPt = null;
+    liveState.elapsedSec = computeBrowserElapsedSec();
+    startBrowserFallbackWatch();
+    updateLiveBannerUI();
+  }
+
+  function startBrowserFallbackDrive() {
+    if (!navigator.geolocation) {
+      showToast('이 브라우저에서는 GPS를 지원하지 않습니다.');
+      return;
+    }
+    liveState.active = true;
+    liveState.source = 'manual';
+    liveState.startTimeMs = Date.now();
+    liveState.elapsedSec = 0;
+    liveState.paused = false;
+    liveState.pausedAtMs = 0;
+    liveState.pausedMs = 0;
+    liveState.distanceKm = 0;
+    liveState.odoSyncOffsetKm = 0;
+    liveState.currentSpeedKmh = 0;
+    liveState.maxSpeedKmh = 0;
+    liveState.points = [];
+    liveState.lastBrowserPt = null;
+
+    liveState.browserTimerId = setInterval(() => {
+      liveState.elapsedSec = computeBrowserElapsedSec();
+      updateLiveBannerUI();
+    }, 1000);
+
+    startBrowserFallbackWatch();
 
     updateLiveBannerUI();
     renderTodayTab();
@@ -2850,10 +2962,14 @@
       liveState.browserWatchId = null;
     }
     clearInterval(liveState.browserTimerId);
+    liveState.browserTimerId = null;
     liveState.active = false;
 
     const endMs = Date.now();
-    const durSec = Math.max(1, Math.round((endMs - liveState.startTimeMs) / 1000));
+    // 일시정지 중이면 진행 중이던 일시정지 구간까지 합산해 주행 시간에서 제외한다.
+    const finalPausedMs = Number(liveState.pausedMs || 0) +
+      (liveState.paused && liveState.pausedAtMs ? Math.max(0, endMs - liveState.pausedAtMs) : 0);
+    const durSec = Math.max(1, Math.round((endMs - liveState.startTimeMs - finalPausedMs) / 1000));
     if (liveState.points.length >= 2) {
       const toLocalIso = (ms) => {
         const d = new Date(ms);
@@ -2866,6 +2982,7 @@
         startTime: toLocalIso(liveState.startTimeMs),
         endTime: toLocalIso(endMs),
         durationSec: durSec,
+        pausedMs: finalPausedMs,
         distanceKm: distKm,
         avgSpeedKmh: Math.round((distKm / (durSec / 3600)) * 10) / 10,
         maxSpeedKmh: Math.round(liveState.maxSpeedKmh * 10) / 10,
@@ -2883,6 +3000,10 @@
     } else {
       showToast('이동 거리가 너무 짧아 저장하지 않았습니다.');
     }
+    liveState.paused = false;
+    liveState.pausedAtMs = 0;
+    liveState.pausedMs = 0;
+    updateLiveBannerUI();
     renderAll();
   }
 
@@ -2937,7 +3058,10 @@
 
       // Listen for live updates & trip finished events from DriveTrackingService
       np.addListener('liveUpdate', (snap) => {
+        if (snap && !Object.prototype.hasOwnProperty.call(snap, 'paused')) nativePauseSupported = false;
         liveState.active = Boolean(snap.active);
+        liveState.paused = Boolean(snap.paused);
+        liveState.pausedMs = Number(snap.pausedMs || 0);
         liveState.elapsedSec = snap.elapsedSec || 0;
         liveState.distanceKm = snap.distanceKm || 0;
         liveState.currentSpeedKmh = snap.currentSpeedKmh || 0;
@@ -2960,6 +3084,8 @@
 
       np.addListener('tripFinished', async (data) => {
         liveState.active = false;
+        liveState.paused = false;
+        liveState.pausedMs = 0;
         resetGasStationStopState();
         updateLiveBannerUI();
         if (data?.trip) {
@@ -2973,12 +3099,17 @@
 
       // Check if tracking is currently active
       const status = await np.getTrackingStatus();
+      if (status && !Object.prototype.hasOwnProperty.call(status, 'paused')) nativePauseSupported = false;
       if (status?.active) {
         liveState.active = true;
+        liveState.paused = Boolean(status.paused);
+        liveState.pausedMs = Number(status.pausedMs || 0);
         liveState.elapsedSec = status.elapsedSec || 0;
         liveState.distanceKm = status.distanceKm || 0;
         liveState.currentSpeedKmh = status.currentSpeedKmh || 0;
         liveState.source = status.source || 'bluetooth';
+        updateLiveBannerUI();
+      } else {
         updateLiveBannerUI();
       }
 
@@ -4253,6 +4384,7 @@
     });
     document.getElementById('btnManualDrive').addEventListener('click', toggleManualDrive);
     document.getElementById('btnStopLiveBanner').addEventListener('click', toggleManualDrive);
+    document.getElementById('btnPauseLive')?.addEventListener('click', togglePauseDrive);
     document.getElementById('btnCloseTripMap')?.addEventListener('click', closeTripMapPopup);
     document.getElementById('btnPopupMapFit')?.addEventListener('click', () => fitMapSlot('popup'));
 
