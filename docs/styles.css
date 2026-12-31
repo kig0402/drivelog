@@ -2262,84 +2262,173 @@ button {
 .care-alert-badge.overdue { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
 .care-alert-badge.soon { background: rgba(245, 158, 11, 0.16); color: #d97706; }
 
-.care-filter-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  flex-wrap: wrap;
-}
-
-.care-chips-row {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-  margin-bottom: 8px;
-}
-
-.care-filter-chip {
-  border: 1px solid var(--line);
-  background: var(--paper);
+/* ==================== Light Care (소소한 소모품 · 관리) ==================== */
+.lc-count {
+  font-size: 11.5px;
+  font-weight: 700;
   color: var(--muted);
-  border-radius: 999px;
-  padding: 5px 11px;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
+  margin-left: 2px;
 }
 
-.care-filter-chip.active {
-  background: var(--ink);
-  color: var(--paper);
-  border-color: var(--ink);
+.lc-head {
+  align-items: center;
+  gap: 8px;
 }
 
-.care-select {
-  border: 1px solid var(--line);
-  background: var(--paper);
-  color: var(--ink);
-  border-radius: 10px;
-  padding: 5px 8px;
-  font-size: 12px;
-  font-weight: 700;
+.lc-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: -3px 0 8px;
+  line-height: 1.4;
 }
 
-.timeline-list {
+.lc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lc-card {
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  overflow: hidden;
+  padding: 11px 13px 10px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 
-.timeline-row {
-  padding: 11px 13px;
+.lc-card.soon { border-color: rgba(245, 158, 11, 0.45); }
+.lc-card.overdue { border-color: rgba(239, 68, 68, 0.45); }
+
+.lc-top {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  border-bottom: 1px solid var(--line);
+  min-width: 0;
 }
 
-.timeline-row:last-child { border-bottom: none; }
-
-.timeline-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
+.lc-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--soft);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 17px;
+  line-height: 1;
   flex: none;
 }
 
-.timeline-icon.drive { background: rgba(45, 127, 249, 0.12); }
-.timeline-icon.fuel { background: rgba(16, 185, 129, 0.12); }
-.timeline-icon.maint { background: rgba(245, 158, 11, 0.14); }
-.timeline-icon.wash { background: rgba(14, 165, 233, 0.14); }
-.timeline-icon.other { background: rgba(100, 116, 139, 0.16); }
+.lc-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.lc-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lc-name {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.lc-cycle-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--blue);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.lc-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lc-last b {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.lc-elapsed {
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.lc-elapsed.soon { color: #d97706; }
+.lc-elapsed.overdue { color: #dc2626; }
+
+.lc-next {
+  color: var(--muted);
+}
+
+.lc-km.overdue {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.lc-due-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.lc-due-badge.none { background: var(--surface-alt); color: var(--muted); border: 1px solid var(--line); }
+.lc-due-badge.soon { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.lc-due-badge.overdue { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+
+.lc-memo {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lc-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lc-actions .lc-done-btn {
+  flex: 1;
+  min-width: 0;
+}
+
+.lc-actions .lc-del-btn {
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+
+.lc-actions .lc-del-btn:active {
+  color: var(--red);
+  background: var(--red-bg);
+}
 
 /* ==================== Car Cost Stats (나의 차량 유지비) ==================== */
 .car-cost-header {
