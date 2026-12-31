@@ -12,6 +12,11 @@ import java.util.regex.Pattern
  */
 object PaymentNotificationParser {
 
+    /** 신한카드 '간편 모바일 명세서' 안내 알림 중복 방지 시간(같은 문자 해시 기준 6시간). */
+    const val STATEMENT_NOTICE_DEDUP_WINDOW_MS = 6 * 60 * 60 * 1000L
+
+    private val STATEMENT_WHITESPACE_PATTERN = Regex("[\\s\\u00A0\\u200B]+")
+
     data class PaymentInfo(
         val category: String, // fuel | maint | wash | other
         val title: String,
@@ -155,6 +160,73 @@ object PaymentNotificationParser {
         }
 
         return null
+    }
+
+    /**
+     * 신한카드 '간편 모바일 명세서' 도착 안내 감지.
+     * 금액이 없는 명세서 안내 문자/알림도 잡아야 하므로 [parse]의 금액 필수 체크와 분리한다.
+     * 텍스트에 '신한카드'와 '간편 모바일 명세서'(공백 변형 '간편모바일명세서' 포함)가 함께 있으면 true.
+     */
+    fun isShinhanStatementNotice(rawText: String): Boolean {
+        if (rawText.isBlank()) return false
+        val compact = rawText.replace(STATEMENT_WHITESPACE_PATTERN, "")
+        return compact.contains("신한카드") && compact.contains("간편모바일명세서")
+    }
+
+    /** 명세서 안내 알림 중복 판정용 해시 (공백을 모두 제거한 본문 기준). */
+    fun statementNoticeDedupHash(rawText: String): String {
+        val compact = rawText.replace(STATEMENT_WHITESPACE_PATTERN, "")
+        return Integer.toHexString(compact.hashCode())
+    }
+
+    /** 같은 해시의 명세서 알림이 [windowMs] 안에 이미 떴으면 true (중복 → 다시 띄우지 않음). */
+    fun isStatementNoticeDuplicate(
+        lastShownMs: Long,
+        nowMs: Long,
+        windowMs: Long = STATEMENT_NOTICE_DEDUP_WINDOW_MS
+    ): Boolean {
+        if (lastShownMs <= 0L || nowMs < lastShownMs) return false
+        return nowMs - lastShownMs < windowMs
+    }
+
+    /** "해시@시각;해시@시각" 형식의 명세서 알림 표시 기록을 Map으로 읽는다. */
+    fun parseStatementNoticeSeen(raw: String?): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        (raw ?: "").split(';').forEach { entry ->
+            val parts = entry.split('@')
+            if (parts.size == 2 && parts[0].isNotBlank()) {
+                val ts = parts[1].toLongOrNull() ?: return@forEach
+                out[parts[0]] = ts
+            }
+        }
+        return out
+    }
+
+    fun formatStatementNoticeSeen(seen: Map<String, Long>): String =
+        seen.entries.joinToString(";") { "${it.key}@${it.value}" }
+
+    /**
+     * 명세서 알림 표시 기록을 갱신한다 (DrivePrefs가 저장).
+     * 같은 해시가 [windowMs] 안에 이미 기록돼 있으면 (false, 정리된 기록) → 알림을 다시 띄우지 않는다.
+     * 아니면 (true, 새 기록) → 이번에 알림을 띄운다.
+     */
+    fun recordStatementNoticeShown(
+        rawSeen: String?,
+        dedupHash: String,
+        nowMs: Long,
+        windowMs: Long = STATEMENT_NOTICE_DEDUP_WINDOW_MS
+    ): Pair<Boolean, String> {
+        if (dedupHash.isBlank()) return Pair(false, rawSeen ?: "")
+        val kept = LinkedHashMap<String, Long>()
+        parseStatementNoticeSeen(rawSeen).forEach { (k, ts) ->
+            if (isStatementNoticeDuplicate(ts, nowMs, windowMs)) kept[k] = ts
+        }
+        val last = kept[dedupHash] ?: 0L
+        if (isStatementNoticeDuplicate(last, nowMs, windowMs)) {
+            return Pair(false, formatStatementNoticeSeen(kept))
+        }
+        kept[dedupHash] = nowMs
+        return Pair(true, formatStatementNoticeSeen(kept))
     }
 
     /** 취소/거절/실패/광고 알림 차단. 광고성 단어는 승인·일시불 결제 근거가 없을 때만 차단한다. */

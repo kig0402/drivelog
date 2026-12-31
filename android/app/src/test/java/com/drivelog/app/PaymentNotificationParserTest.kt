@@ -148,6 +148,76 @@ class PaymentNotificationParserTest {
     }
 
     @Test
+    fun `신한카드 간편 모바일 명세서 안내는 금액이 없어도 감지한다`() {
+        assertTrue(
+            PaymentNotificationParser.isShinhanStatementNotice(
+                "신한카드 간편 모바일 명세서 도착\n권*구님 12월 이용대금 명세서가 도착했습니다."
+            )
+        )
+        assertTrue(PaymentNotificationParser.isShinhanStatementNotice("신한카드\n[Web발신] 간편모바일명세서 확인하기"))
+        assertTrue(PaymentNotificationParser.isShinhanStatementNotice("[신한카드] 간편   모바일\t명세서가 도착했어요"))
+        // 금액이 없는 안내문이므로 기존 결제 파싱(parse)은 null을 유지한다
+        assertNull(PaymentNotificationParser.parse("신한카드 간편 모바일 명세서 도착\n확인하기"))
+    }
+
+    @Test
+    fun `일반 카드사 안내와 신한카드 승인 문자는 명세서 알림으로 오탐하지 않는다`() {
+        assertFalse(PaymentNotificationParser.isShinhanStatementNotice("신한카드 12,000원 승인\n일시불 12/31 18:20"))
+        assertFalse(PaymentNotificationParser.isShinhanStatementNotice("비씨카드 간편 모바일 명세서 도착"))
+        assertFalse(PaymentNotificationParser.isShinhanStatementNotice("KB국민카드 이용대금 명세서가 도착했습니다"))
+        assertFalse(PaymentNotificationParser.isShinhanStatementNotice("신한카드 이벤트 안내"))
+        assertFalse(PaymentNotificationParser.isShinhanStatementNotice(""))
+        // 기존 신한카드 하이패스 승인 결제 파싱은 그대로 유지된다
+        val info = PaymentNotificationParser.parse("신한카드\n한국도로공사 고속도로 통행료\n1,200원 사용")
+        assertTrue(info != null)
+        assertEquals("other", info!!.category)
+        assertEquals("통행료·하이패스", info.title)
+        assertEquals(1200, info.amount)
+    }
+
+    @Test
+    fun `같은 명세서 알림 본문은 6시간 안에 중복 차단하고 시간이 지나면 다시 띄운다`() {
+        val a = "신한카드 간편 모바일 명세서 도착"
+        val b = "신한카드\n[Web발신] 간편모바일명세서 확인하기"
+        val hashA = PaymentNotificationParser.statementNoticeDedupHash(a)
+        assertEquals(hashA, PaymentNotificationParser.statementNoticeDedupHash("신한카드  간편 모바일 명세서 도착\n"))
+        assertTrue(hashA != PaymentNotificationParser.statementNoticeDedupHash(b))
+
+        val t0 = 1_800_000_000_000L
+        assertFalse(PaymentNotificationParser.isStatementNoticeDuplicate(0L, t0))
+        assertTrue(PaymentNotificationParser.isStatementNoticeDuplicate(t0, t0 + 60_000L))
+        assertTrue(PaymentNotificationParser.isStatementNoticeDuplicate(t0, t0 + 6 * 60 * 60 * 1000L - 1))
+        assertFalse(PaymentNotificationParser.isStatementNoticeDuplicate(t0, t0 + 6 * 60 * 60 * 1000L))
+    }
+
+    @Test
+    fun `명세서 알림 표시 기록으로 같은 해시의 중복 호출을 차단한다`() {
+        val hashA = PaymentNotificationParser.statementNoticeDedupHash("신한카드 간편 모바일 명세서 도착")
+        val hashB = PaymentNotificationParser.statementNoticeDedupHash("신한카드\n[Web발신] 간편모바일명세서 확인하기")
+        val window = PaymentNotificationParser.STATEMENT_NOTICE_DEDUP_WINDOW_MS
+        val t0 = 1_800_000_000_000L
+
+        // 첫 수신 → 알림 표시
+        val first = PaymentNotificationParser.recordStatementNoticeShown("", hashA, t0)
+        assertTrue(first.first)
+        // 같은 문자가 리빌드/재수신(1분 후) → 차단, 기록 그대로
+        val second = PaymentNotificationParser.recordStatementNoticeShown(first.second, hashA, t0 + 60_000L)
+        assertFalse(second.first)
+        assertEquals(first.second, second.second)
+        // 다른 명세서 본문은 따로 알림 표시 (기존 해시와 공존)
+        val other = PaymentNotificationParser.recordStatementNoticeShown(second.second, hashB, t0 + 120_000L)
+        assertTrue(other.first)
+        assertEquals(mapOf(hashA to t0, hashB to t0 + 120_000L), PaymentNotificationParser.parseStatementNoticeSeen(other.second))
+        // 6시간이 지나면 같은 해시도 다시 표시되고, 오래된 기록(hashA@t0)은 정리된다
+        val afterWindow = PaymentNotificationParser.recordStatementNoticeShown(other.second, hashA, t0 + window)
+        assertTrue(afterWindow.first)
+        assertEquals(
+            mapOf(hashB to t0 + 120_000L, hashA to t0 + window),
+            PaymentNotificationParser.parseStatementNoticeSeen(afterWindow.second)
+        )
+    }
+
+    @Test
     fun `중복 줄과 빈 줄이 섞여도 결과가 같다`() {
         val text = "비씨카드\n\n농협BC(4131)   승인\n40,000원 사용\n총누적 1,348,880원\n우리들주유소\n40,000원 사용\n"
         val info = PaymentNotificationParser.parse(text)

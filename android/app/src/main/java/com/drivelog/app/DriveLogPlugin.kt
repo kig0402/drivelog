@@ -60,6 +60,7 @@ class DriveLogPlugin : Plugin() {
             addAction(DriveTrackingService.BROADCAST_PLACE_ALERT_DETECTED)
             addAction(DriveTrackingService.BROADCAST_PLACE_ALERT_TAPPED)
             addAction(DriveNotificationListener.BROADCAST_HIPASS_DETECTED)
+            addAction(DriveNotificationListener.BROADCAST_OPEN_ACTION)
         }
         serviceEventReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -90,6 +91,10 @@ class DriveLogPlugin : Plugin() {
                     }
                     DriveTrackingService.BROADCAST_PLACE_ALERT_TAPPED -> {
                         notifyListeners("placeAlertTapped", JSObject())
+                    }
+                    DriveNotificationListener.BROADCAST_OPEN_ACTION -> {
+                        // 신한카드 간편 모바일 명세서 알림 탭: 웹이 consumePendingOpenAction으로 소비한다
+                        notifyListeners("openActionTapped", JSObject())
                     }
                 }
             }
@@ -205,6 +210,21 @@ class DriveLogPlugin : Plugin() {
         if (alert != null) {
             DrivePrefs.clearPendingPlaceAlert(context)
             out.put("alert", JSObject(alert.toString()))
+        }
+        call.resolve(out)
+    }
+
+    /**
+     * 신한카드 간편 모바일 명세서 알림 탭으로 전달된 대기 액션(open_tab/open_action)을 돌려주고 비운다.
+     * 구 APK에는 없는 메서드라 웹은 typeof 체크 후에만 호출한다 (v1.0.47).
+     */
+    @PluginMethod
+    fun consumePendingOpenAction(call: PluginCall) {
+        val out = JSObject()
+        val pending = DrivePrefs.loadPendingOpenAction(context)
+        if (pending != null) {
+            DrivePrefs.clearPendingOpenAction(context)
+            out.put("action", JSObject(pending.toString()))
         }
         call.resolve(out)
     }

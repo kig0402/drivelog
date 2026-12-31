@@ -3128,10 +3128,14 @@
       np.addListener('placeAlertTapped', () => {
         consumePendingPlaceAlertAndOpen();
       });
+      np.addListener('openActionTapped', () => {
+        consumePendingOpenActionAndOpen();
+      });
       await pullPendingNativeTrips();
       await pullPendingNativeHipassLogs();
       await syncNativePlaceAlertState();
       await consumePendingPlaceAlertAndOpen();
+      await consumePendingOpenActionAndOpen();
     } catch (e) {
       console.warn('[DriveLog] Native init warning:', e);
     }
@@ -3286,6 +3290,49 @@
         lat: Number(alert.lat || 0),
         lng: Number(alert.lng || 0)
       });
+    } catch {}
+  }
+
+  // ==================== Native Open Action Bridge (신한카드 명세서 → 하이패스 등록) ====================
+  // DriveNotificationListener가 띄운 '신한카드 간편 모바일 명세서' 알림을 탭하면 MainActivity가
+  // open_tab=ledger / open_action=add_other_hipass 를 pending으로 보관하고, 웹이 이를 소비해
+  // 차계부 → 기타 등록 모달(항목명 '통행료·하이패스' 프리필)을 바로 연다.
+  // 구 APK(consumePendingOpenAction 없음)·일반 브라우저 실행에는 아무 영향이 없다.
+  const NATIVE_OPEN_TAB_MAP = { ledger: 'car', car: 'car' };
+
+  function handleNativeOpenAction(action) {
+    if (!action || typeof action !== 'object') return;
+    const rawTab = String(action.open_tab || '').trim();
+    const openAction = String(action.open_action || '').trim();
+    if (NATIVE_OPEN_TAB_MAP[rawTab] === 'car' && openAction === 'add_other_hipass') {
+      openOtherModalForHipassNotice();
+    }
+  }
+
+  function openOtherModalForHipassNotice() {
+    activeTab = 'car';
+    carSubTab = 'other';
+    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === activeTab));
+    document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${activeTab}`));
+    renderCarTab();
+    const mainEl = document.getElementById('appMain');
+    if (mainEl) mainEl.scrollTop = 0;
+    const modal = document.getElementById('otherModal');
+    if (!modal || !modal.classList.contains('hidden')) return;
+    openOtherModal(null);
+    const titleInput = document.getElementById('otherTitleInput');
+    if (titleInput && !titleInput.value.trim()) titleInput.value = '통행료·하이패스';
+    const costInput = document.getElementById('otherCostInput');
+    if (costInput) { try { costInput.focus(); } catch (_) {} }
+    showToast('신한카드 명세서 도착 — 하이패스 사용내역을 등록해 주세요.');
+  }
+
+  async function consumePendingOpenActionAndOpen() {
+    const np = nativePlugin();
+    if (!np || typeof np.consumePendingOpenAction !== 'function') return;
+    try {
+      const res = await np.consumePendingOpenAction();
+      if (res?.action) handleNativeOpenAction(res.action);
     } catch {}
   }
 
@@ -4684,6 +4731,7 @@
         pullPendingNativeHipassLogs();
         syncNativePlaceAlertState();
         consumePendingPlaceAlertAndOpen();
+        consumePendingOpenActionAndOpen();
         enrichMissingTripAddresses();
       }
     });
