@@ -55,6 +55,21 @@
     ];
   }
 
+  // 소소한 소모품 (v1.0.48) — 주요 소모품(consumables)과 분리된 경량 관리 목록. store.car.lightCareItems 에 저장된다.
+  function createDefaultLightCareItems() {
+    return [
+      { id: 'light_wiper', icon: '🌧️', name: '와이퍼 교체', intervalDays: 180, intervalKm: 0, memo: '좌우 한 짝씩 교체 · 줄무늬·소음 생기면 앞당기기', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_washer', icon: '💧', name: '워셔액 보충', intervalDays: 60, intervalKm: 0, memo: '겨울에는 동결 방지(-30℃) 워셔액으로', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_fuel_additive', icon: '⛽', name: '불스원샷 (연료첨가제)', intervalDays: 120, intervalKm: 5000, memo: '주유 직전에 넣기 · 5,000km마다 1회', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_deodorizer', icon: '🌿', name: '차량 탈취제 · 방향제', intervalDays: 90, intervalKm: 0, memo: '방향제·탈취제 교체 또는 리필', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_tire_pressure', icon: '🛞', name: '타이어 공기압 점검', intervalDays: 60, intervalKm: 0, memo: '적정 공기압 확인 · 계절이 바뀔 때 특히', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_key_battery', icon: '🔑', name: '스마트키 배터리 (CR2032)', intervalDays: 540, intervalKm: 0, memo: 'CR2032 1개 · 잠금 반응이 둔해지면 교체', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_glass_coating', icon: '🪟', name: '유막 제거 · 발수 코팅', intervalDays: 180, intervalKm: 0, memo: '앞유리 유막 제거 후 발수 코팅', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_blackbox_sd', icon: '📹', name: '블랙박스 SD카드 포맷 · 점검', intervalDays: 90, intervalKm: 0, memo: '포맷 후 녹화 정상 여부 확인', lastDoneDate: '', lastDoneOdometer: 0 },
+      { id: 'light_ac_sterilize', icon: '💨', name: '에어컨 살균 탈취 (훈증)', intervalDays: 180, intervalKm: 0, memo: '냄새 날 때 · 여름철 에어컨 켜기 전에', lastDoneDate: '', lastDoneOdometer: 0 }
+    ];
+  }
+
   let settings = loadJSON(SETTINGS_KEY, defaultSettings);
   settings.osrmEnabled = true; // 기본값 항상 보정 사용
   let store = loadJSON(STORAGE_KEY, {
@@ -82,6 +97,10 @@
     if (!Array.isArray(store.consumables)) {
       store.consumables = createDefaultConsumables(store.car.odometer || 0, store.car.purchaseDate || today);
     }
+    // v1.0.48: 필드가 없던 기존 drivelog_car/state 도 기본 9종으로 안전하게 초기화 (car 객체만 확장하며 updatedAt 은 건드리지 않는다)
+    if (!Array.isArray(store.car.lightCareItems)) {
+      store.car.lightCareItems = createDefaultLightCareItems();
+    }
     if (!Array.isArray(store.fuelLogs)) store.fuelLogs = [];
     if (!Array.isArray(store.maintenanceLogs)) store.maintenanceLogs = [];
     if (!Array.isArray(store.washLogs)) store.washLogs = [];
@@ -103,11 +122,6 @@
   let calSelectedDate = toDateKey(new Date());
   let calViewMode = 'calendar'; // 'calendar' | 'list'
   let selectedCalTripId = null;
-
-  let careFeedFilter = 'all'; // 'all' | 'drive' | 'fuel' | 'maintenance' | 'wash'
-  let careSelectedYear = 'all';
-  let careSelectedMonth = 'all';
-  let careVisibleCount = 10;
 
   let statPeriod = 'daily'; // 'daily' | 'weekly' | 'monthly' | 'yearly'
   let statOffset = 0; // 0 = current day/week/month/year
@@ -3853,9 +3867,18 @@
       // 원격 car 가 로컬에서 방금 수정한 car 보다 오래된 스냅샷이면 로컬 car 를 유지하고,
       // fbSyncedCarJson 만 원격 값으로 맞춘 뒤 다음 push 에서 최신 로컬 car 가 올라가게 한다.
       const keepLocalCar = shouldKeepLocalCarOverRemote(obj.car);
+      let preservedLocalLightCare = false;
       fbApplyingRemote = true;
       try {
-        if (obj.car && !keepLocalCar) store.car = obj.car;
+        if (obj.car && !keepLocalCar) {
+          // v1.0.48: 구버전 기기/예전 스냅샷의 car 에 lightCareItems 필드가 없으면 로컬 소소한 소모품 기록을 잃지 않게 유지
+          const localLightCare = Array.isArray(store.car?.lightCareItems) ? store.car.lightCareItems : null;
+          store.car = obj.car;
+          if (localLightCare && !Array.isArray(store.car.lightCareItems)) {
+            store.car = { ...store.car, lightCareItems: localLightCare };
+            preservedLocalLightCare = localLightCare !== null;
+          }
+        }
         if (Array.isArray(obj.consumables)) store.consumables = obj.consumables;
         if (Array.isArray(obj.fuelLogs)) store.fuelLogs = obj.fuelLogs;
         if (Array.isArray(obj.maintenanceLogs)) store.maintenanceLogs = obj.maintenanceLogs;
@@ -3871,6 +3894,9 @@
       }
       if (keepLocalCar) {
         console.info('[DriveLog] Kept newer local car profile over older remote snapshot; pushing local state.');
+        scheduleFirebaseSync();
+      } else if (preservedLocalLightCare) {
+        console.info('[DriveLog] Kept local light care items missing from remote car snapshot; pushing local state.');
         scheduleFirebaseSync();
       }
     });
@@ -4894,6 +4920,7 @@
         const syncUnreplaced = document.getElementById('chkSyncUnreplacedCons').checked;
 
         store.car = {
+          lightCareItems: Array.isArray(store.car?.lightCareItems) ? store.car.lightCareItems : createDefaultLightCareItems(),
           name: newName,
           purchaseDate: newPurchase,
           odometer: newOdo,
@@ -5253,8 +5280,7 @@
 
   function renderCareTab() {
     const boardEl = document.getElementById('careAlertsBoard');
-    const timelineEl = document.getElementById('careTimelineSection');
-    if (!boardEl || !timelineEl) return;
+    if (!boardEl) return;
 
     const alerts = buildCareAlerts();
     boardEl.innerHTML = `
@@ -5297,150 +5323,206 @@
       });
     });
 
-    // Unified timeline
-    const feed = [];
-    (store.trips || []).forEach((t) => {
-      const o = t.originName || shortAddr(t.originAddress) || '출발지';
-      const d = t.destinationName || shortAddr(t.destinationAddress) || '도착지';
-      feed.push({
-        id: `t_${t.id}`,
-        kind: 'drive',
-        icon: '🚗',
-        date: t.date,
-        ts: new Date(t.startTime || t.date).getTime() || 0,
-        title: `${o} → ${d}`,
-        detail: `${Number(t.distanceKm || 0).toFixed(1)} km · ${formatDurationKo(t.durationSec || 0)}${t.memo ? ` — ${t.memo}` : ''}`
-      });
-    });
-    (store.fuelLogs || []).forEach((f) => {
-      feed.push({
-        id: `f_${f.id}`,
-        kind: 'fuel',
-        icon: '⛽',
-        date: f.date,
-        ts: f.createdAt || 0,
-        title: `${f.stationName || '주유소'} 주유`,
-        detail: `${formatKRW(f.totalCost)}${f.liters > 0 ? ` · ${Number(f.liters).toFixed(1)}L` : ''} (${formatNumber(f.odometer)}km)`
-      });
-    });
-    (store.maintenanceLogs || []).forEach((m) => {
-      feed.push({
-        id: `m_${m.id}`,
-        kind: 'maintenance',
-        icon: '🔧',
-        date: m.date,
-        ts: m.createdAt || 0,
-        title: `${m.shopName || '정비소'} · ${(m.items || []).join(', ')}`,
-        detail: `${formatKRW(m.totalCost)} (${formatNumber(m.odometer)}km)${m.memo ? ` — ${m.memo}` : ''}`
-      });
-    });
-    (store.washLogs || []).forEach((w) => {
-      feed.push({
-        id: `w_${w.id}`,
-        kind: 'wash',
-        icon: '🫧',
-        date: w.date,
-        ts: w.createdAt || 0,
-        title: `${w.shopName || '세차장'} · ${(w.items || ['세차']).join(', ')}`,
-        detail: `${formatKRW(w.totalCost)} (${formatNumber(w.odometer)}km)${w.memo ? ` — ${w.memo}` : ''}`
-      });
-    });
-    (store.otherLogs || []).forEach((o) => {
-      feed.push({
-        id: `o_${o.id}`,
-        kind: 'other',
-        icon: '🧾',
-        date: o.date,
-        ts: o.createdAt || 0,
-        title: o.title || '기타 지출',
-        detail: `${formatKRW(o.totalCost)}${o.memo ? ` — ${o.memo}` : ''}`
-      });
-    });
-    feed.sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : b.ts - a.ts));
+    renderLightCareSection();
+  }
 
-    const years = Array.from(new Set(feed.map((x) => (x.date || '').slice(0, 4)).filter((y) => y.length === 4))).sort((a, b) => b.localeCompare(a));
-    const months = Array.from(new Set(
-      feed
-        .filter((x) => careSelectedYear === 'all' || (x.date || '').slice(0, 4) === careSelectedYear)
-        .map((x) => (x.date || '').slice(5, 7))
-        .filter((m) => m.length === 2)
-    )).sort();
+  // ==================== Light Care (소소한 소모품 · 관리, v1.0.48) ====================
+  // 주요 소모품(store.consumables)과 완전히 분리: store.car.lightCareItems (선택 필드) 에만 저장한다.
+  let editingLightCareId = null;
 
-    const filtered = feed.filter((x) => {
-      if (careFeedFilter !== 'all' && x.kind !== careFeedFilter) return false;
-      if (careSelectedYear !== 'all' && (x.date || '').slice(0, 4) !== careSelectedYear) return false;
-      if (careSelectedMonth !== 'all' && (x.date || '').slice(5, 7) !== careSelectedMonth) return false;
-      return true;
-    });
-    const visible = filtered.slice(0, careVisibleCount);
+  function getLightCareItems() {
+    if (!store.car || typeof store.car !== 'object') return [];
+    if (!Array.isArray(store.car.lightCareItems)) {
+      store.car.lightCareItems = createDefaultLightCareItems();
+    }
+    return store.car.lightCareItems;
+  }
 
-    timelineEl.innerHTML = `
-      <div class="care-filter-row">
-        <span style="font-size:14px;font-weight:800;">🕒 통합 활동 타임라인 <span style="font-size:11.5px;color:var(--muted);">${filtered.length}건</span></span>
-        <div style="display:flex;gap:6px;">
-          <select id="careYearSelect" class="care-select" aria-label="연도 필터">
-            <option value="all">전체 연도</option>
-            ${years.map((y) => `<option value="${y}" ${careSelectedYear === y ? 'selected' : ''}>${y}년</option>`).join('')}
-          </select>
-          <select id="careMonthSelect" class="care-select" aria-label="월 필터">
-            <option value="all">전체 월</option>
-            ${months.map((m) => `<option value="${m}" ${careSelectedMonth === m ? 'selected' : ''}>${Number(m)}월</option>`).join('')}
-          </select>
-        </div>
-      </div>
-      <div class="care-chips-row">
-        ${[
-          { id: 'all', label: '전체' },
-          { id: 'drive', label: '주행' },
-          { id: 'fuel', label: '주유' },
-          { id: 'maintenance', label: '정비' },
-          { id: 'wash', label: '세차' },
-          { id: 'other', label: '기타' }
-        ].map((f) => `<button type="button" class="care-filter-chip ${careFeedFilter === f.id ? 'active' : ''}" data-care-filter="${f.id}">${f.label}</button>`).join('')}
-      </div>
-      ${visible.length === 0 ? `
-        <div class="card empty-state" style="padding:18px;"><div class="empty-state-desc">선택한 조건에 해당하는 활동 기록이 없습니다.</div></div>
-      ` : `
-        <div class="timeline-list">
-          ${visible.map((entry) => `
-            <div class="timeline-row">
-              <div class="timeline-icon ${entry.kind}">${entry.icon}</div>
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
-                  <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(entry.title)}</strong>
-                  <span style="font-size:11px;color:var(--muted);white-space:nowrap;">${formatDotDate(entry.date)}</span>
-                </div>
-                <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escapeHtml(entry.detail)}</div>
-              </div>
+  function normalizeLightCareIcon(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '🔧';
+    try {
+      if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+        const first = new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(s)[Symbol.iterator]().next();
+        if (first && first.value && first.value.segment) return first.value.segment.slice(0, 12);
+      }
+    } catch {}
+    if (s.includes('\u200d')) return s.slice(0, 12);
+    return Array.from(s)[0] || '🔧';
+  }
+
+  function formatLightCareCycle(item) {
+    const parts = [];
+    const days = Math.max(0, Math.round(Number(item?.intervalDays) || 0));
+    if (days > 0) {
+      const months = days / 30.4375;
+      const rounded = Math.round(months);
+      if (rounded >= 1 && rounded <= 36 && Math.abs(months - rounded) <= 0.35) {
+        parts.push(`${rounded}개월`);
+      } else {
+        parts.push(`${days}일`);
+      }
+    }
+    const km = Math.max(0, Number(item?.intervalKm) || 0);
+    if (km > 0) parts.push(`${formatNumber(km)}km`);
+    return parts.join(' · ');
+  }
+
+  function getLightCareStatus(item, todayKey = toDateKey(new Date())) {
+    const intervalDays = Math.max(0, Number(item?.intervalDays) || 0);
+    const intervalKm = Math.max(0, Number(item?.intervalKm) || 0);
+    const last = item?.lastDoneDate || '';
+    if (!last) {
+      return { hasRecord: false, elapsedDays: null, nextDate: '', remainingDays: null, remainingKm: null, status: 'none', ratio: 0 };
+    }
+    const elapsedDays = Math.max(0, daysBetweenISO(last, todayKey));
+    let remainingDays = null;
+    let dayRatio = 0;
+    let nextDate = '';
+    if (intervalDays > 0) {
+      remainingDays = intervalDays - elapsedDays;
+      dayRatio = elapsedDays / intervalDays;
+      const dt = parseDateKey(String(last).slice(0, 10));
+      dt.setDate(dt.getDate() + intervalDays);
+      nextDate = toDateKey(dt);
+    }
+    let remainingKm = null;
+    let kmRatio = 0;
+    if (intervalKm > 0) {
+      const baseOdo = Number(item.lastDoneOdometer || 0);
+      const curOdo = Math.max(0, Math.round(getEffectiveCarOdometer()));
+      if (curOdo >= baseOdo) {
+        const driven = curOdo - baseOdo;
+        remainingKm = intervalKm - driven;
+        kmRatio = driven / intervalKm;
+      }
+    }
+    const ratio = Math.max(dayRatio, kmRatio);
+    let status = 'normal';
+    if ((remainingDays !== null && remainingDays < 0) || (remainingKm !== null && remainingKm < 0)) status = 'overdue';
+    else if (ratio >= 0.85 || (remainingDays !== null && remainingDays <= 14)) status = 'soon';
+    return { hasRecord: true, elapsedDays, nextDate, remainingDays, remainingKm, status, ratio };
+  }
+
+  function buildLightCareCardHtml(item, status) {
+    const id = escapeHtml(item.id);
+    const st = status.status;
+    const cycle = formatLightCareCycle(item);
+    const parts = [];
+    if (!status.hasRecord) {
+      parts.push('<span class="lc-last">마지막 완료 <b>미기록</b></span>');
+      parts.push('<span class="lc-due-badge none">기록 없음</span>');
+    } else {
+      parts.push(`<span class="lc-last">마지막 <b>${formatDotDate(item.lastDoneDate)}</b></span>`);
+      parts.push(`<span class="lc-elapsed ${st}">D+${status.elapsedDays}</span>`);
+      if (st === 'overdue') {
+        parts.push('<span class="lc-due-badge overdue">권장 시기 도래</span>');
+      } else if (st === 'soon') {
+        parts.push(`<span class="lc-due-badge soon">곧 권장 시기${status.remainingDays !== null ? ` · D-${Math.max(0, status.remainingDays)}` : ''}</span>`);
+      } else if (status.nextDate) {
+        parts.push(`<span class="lc-next">다음 권장 ${formatDotDate(status.nextDate)}</span>`);
+      }
+      if (status.remainingKm !== null && status.remainingKm < 0) {
+        parts.push(`<span class="lc-km overdue">거리 ${formatNumber(Math.abs(status.remainingKm))}km 초과</span>`);
+      } else if (status.remainingKm !== null && status.remainingKm <= 500) {
+        parts.push(`<span class="lc-km">거리 잔여 ${formatNumber(status.remainingKm)}km</span>`);
+      }
+    }
+    return `
+      <div class="lc-card ${st}" data-lc-card="${id}">
+        <div class="lc-top">
+          <div class="lc-ico" aria-hidden="true">${escapeHtml(item.icon || '🔧')}</div>
+          <div class="lc-body">
+            <div class="lc-name-row">
+              <span class="lc-name">${escapeHtml(item.name)}</span>
+              ${cycle ? `<span class="lc-cycle-badge">${escapeHtml(cycle)}</span>` : ''}
             </div>
-          `).join('')}
+            <div class="lc-status-row">${parts.join('')}</div>
+            ${item.memo ? `<div class="lc-memo">${escapeHtml(item.memo)}</div>` : ''}
+          </div>
         </div>
-        ${filtered.length > careVisibleCount ? `<button type="button" id="btnCareShowMore" class="btn-soft btn-sm" style="width:100%;margin-top:8px;">더보기 (남은 ${filtered.length - careVisibleCount}건)</button>` : ''}
-      `}
+        <div class="lc-actions">
+          <button type="button" class="btn-primary btn-sm lc-done-btn" data-lc-done="${id}">오늘 완료</button>
+          <button type="button" class="btn-soft btn-sm" data-lc-edit="${id}">수정 / 기록</button>
+          <button type="button" class="btn-soft btn-sm lc-del-btn" data-lc-del="${id}">삭제</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderLightCareSection() {
+    const el = document.getElementById('careLightCareSection');
+    if (!el) return;
+    const items = getLightCareItems();
+    const todayKey = toDateKey(new Date());
+    const order = { overdue: 0, soon: 1, normal: 2, none: 3 };
+    const rows = items
+      .map((item, idx) => ({ item, idx, status: getLightCareStatus(item, todayKey) }))
+      .sort((a, b) => (order[a.status.status] - order[b.status.status]) || (b.status.ratio - a.status.ratio) || (a.idx - b.idx));
+
+    el.innerHTML = `
+      <div class="care-section-title lc-head">
+        <span>🧴 소소한 소모품 · 관리 <span class="lc-count">${items.length}종</span></span>
+        <button type="button" id="btnLightCareAdd" class="btn-soft btn-sm">+ 항목 추가</button>
+      </div>
+      <div class="lc-hint">[오늘 완료] 한 번으로 오늘 날짜와 현재 주행거리가 기록됩니다.</div>
+      ${rows.length === 0 ? `
+        <div class="card empty-state" style="padding:18px;">
+          <div class="empty-state-desc">등록된 소소한 소모품이 없습니다. 상단 [+ 항목 추가]로 만들어 보세요.</div>
+        </div>
+      ` : `<div class="lc-list">${rows.map(({ item, status }) => buildLightCareCardHtml(item, status)).join('')}</div>`}
     `;
 
-    document.getElementById('careYearSelect')?.addEventListener('change', (e) => {
-      careSelectedYear = e.target.value;
-      careSelectedMonth = 'all';
-      careVisibleCount = 10;
-      renderCareTab();
+    document.getElementById('btnLightCareAdd')?.addEventListener('click', () => openLightCareModal(null));
+    el.querySelectorAll('[data-lc-done]').forEach((btn) => {
+      btn.addEventListener('click', () => completeLightCareNow(btn.dataset.lcDone));
     });
-    document.getElementById('careMonthSelect')?.addEventListener('change', (e) => {
-      careSelectedMonth = e.target.value;
-      careVisibleCount = 10;
-      renderCareTab();
+    el.querySelectorAll('[data-lc-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => openLightCareModal(btn.dataset.lcEdit));
     });
-    timelineEl.querySelectorAll('[data-care-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        careFeedFilter = btn.dataset.careFilter;
-        careVisibleCount = 10;
-        renderCareTab();
-      });
+    el.querySelectorAll('[data-lc-del]').forEach((btn) => {
+      btn.addEventListener('click', () => deleteLightCareItem(btn.dataset.lcDel));
     });
-    document.getElementById('btnCareShowMore')?.addEventListener('click', () => {
-      careVisibleCount += 10;
-      renderCareTab();
-    });
+  }
+
+  function completeLightCareNow(itemId) {
+    const items = getLightCareItems();
+    const idx = items.findIndex((it) => it.id === itemId);
+    if (idx === -1) return;
+    const today = toDateKey(new Date());
+    const odo = Math.max(0, Math.round(getEffectiveCarOdometer()));
+    items[idx] = { ...items[idx], lastDoneDate: today, lastDoneOdometer: odo };
+    store.car.updatedAt = Date.now();
+    saveStore();
+    renderAll();
+    showToast(`'${items[idx].name}' 오늘 완료로 기록했습니다.`);
+  }
+
+  function deleteLightCareItem(itemId) {
+    const items = getLightCareItems();
+    const item = items.find((it) => it.id === itemId);
+    if (!item) return false;
+    if (!confirm(`'${item.name}' 항목을 삭제하시겠습니까?`)) return false;
+    store.car.lightCareItems = items.filter((it) => it.id !== itemId);
+    store.car.updatedAt = Date.now();
+    saveStore();
+    renderAll();
+    showToast(`'${item.name}' 항목을 삭제했습니다.`);
+    return true;
+  }
+
+  function openLightCareModal(id = null) {
+    editingLightCareId = id;
+    const item = id ? getLightCareItems().find((it) => it.id === id) : null;
+    document.getElementById('lightCareModalTitle').textContent = item ? '소소한 소모품 수정' : '소소한 소모품 추가';
+    document.getElementById('lightCareIconInput').value = item?.icon || '🔧';
+    document.getElementById('lightCareNameInput').value = item?.name || '';
+    document.getElementById('lightCareDaysInput').value = item?.intervalDays || '';
+    document.getElementById('lightCareKmInput').value = item?.intervalKm || '';
+    document.getElementById('lightCareLastDateInput').value = item?.lastDoneDate || '';
+    document.getElementById('lightCareMemoInput').value = item?.memo || '';
+    document.getElementById('btnDeleteLightCare').classList.toggle('hidden', !item);
+    document.getElementById('lightCareModal').classList.remove('hidden');
   }
 
   // ==================== Car Cost Stats (나의 차량 유지비 in Stats Tab) ====================
@@ -5839,6 +5921,15 @@
       }
       return;
     }
+    if (modalId === 'lightCareModal') {
+      const name = document.getElementById('lightCareNameInput')?.value.trim();
+      const days = Number(document.getElementById('lightCareDaysInput')?.value) || 0;
+      const km = Number(document.getElementById('lightCareKmInput')?.value) || 0;
+      if (name && (days > 0 || km > 0)) {
+        document.getElementById('lightCareForm')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+      return;
+    }
     if (modalId === 'customAlertModal') {
       const title = document.getElementById('alertTitleInput')?.value.trim();
       const date = document.getElementById('alertDateInput')?.value;
@@ -6090,6 +6181,53 @@
       document.getElementById('otherModal').classList.add('hidden');
       renderAll();
       showToast('기타 지출을 삭제했습니다.');
+    });
+
+    // Light care item form (소소한 소모품 추가/수정)
+    document.querySelectorAll('.lc-cycle-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.getElementById('lightCareDaysInput').value = chip.dataset.lcDays;
+      });
+    });
+    document.getElementById('lightCareForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = document.getElementById('lightCareNameInput').value.trim();
+      const icon = normalizeLightCareIcon(document.getElementById('lightCareIconInput').value);
+      const days = Math.max(0, Math.round(Number(document.getElementById('lightCareDaysInput').value) || 0));
+      const km = Math.max(0, Math.round(Number(document.getElementById('lightCareKmInput').value) || 0));
+      if (!name) return showToast('소모품 이름을 입력해 주세요.');
+      if (!days && !km) return showToast('권장 주기(일 또는 km)를 하나 이상 입력해 주세요.');
+      const lastDate = document.getElementById('lightCareLastDateInput').value || '';
+      const memo = document.getElementById('lightCareMemoInput').value.trim();
+      const items = getLightCareItems();
+      const existing = editingLightCareId ? items.find((it) => it.id === editingLightCareId) : null;
+      const odometer = Math.max(0, Math.round(getEffectiveCarOdometer()));
+      const entry = {
+        id: editingLightCareId || carUid('light'),
+        icon,
+        name,
+        intervalDays: days,
+        intervalKm: km,
+        memo,
+        lastDoneDate: lastDate,
+        lastDoneOdometer: lastDate ? (existing && existing.lastDoneDate === lastDate ? Number(existing.lastDoneOdometer || 0) : odometer) : 0
+      };
+      if (editingLightCareId) {
+        store.car.lightCareItems = items.map((it) => (it.id === editingLightCareId ? entry : it));
+      } else {
+        store.car.lightCareItems = [...items, entry];
+      }
+      store.car.updatedAt = Date.now();
+      saveStore();
+      document.getElementById('lightCareModal').classList.add('hidden');
+      renderAll();
+      showToast(editingLightCareId ? '소소한 소모품을 수정했습니다.' : '소소한 소모품을 추가했습니다.');
+    });
+    document.getElementById('btnDeleteLightCare')?.addEventListener('click', () => {
+      if (!editingLightCareId) return;
+      if (deleteLightCareItem(editingLightCareId)) {
+        document.getElementById('lightCareModal').classList.add('hidden');
+      }
     });
 
     // Custom alert form (알림 추가/수정)
