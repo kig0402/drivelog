@@ -19,6 +19,7 @@ object DrivePrefs {
     private const val KEY_FB_PROJECT_ID = "fb_project_id"
     private const val KEY_IS_TRACKING = "is_tracking_active"
     private const val KEY_HIPASS_AUTO_ENABLED = "hipass_auto_enabled"
+    private const val KEY_STATEMENT_NOTICE_SEEN = "shinhan_statement_notice_seen"
     private const val KEY_FUEL_STATION_ALERT_ENABLED = "fuel_station_alert_enabled"
     private const val KEY_PLACE_ALERT_LAST_TS = "place_alert_last_ts"
     private const val KEY_PLACE_ALERT_LAST_TYPE = "place_alert_last_type"
@@ -35,6 +36,7 @@ object DrivePrefs {
     private const val PENDING_TRIPS_FILE = "drivelog_pending_trips.json"
     private const val PENDING_HIPASS_FILE = "drivelog_pending_hipass.json"
     private const val PENDING_PLACE_ALERT_FILE = "drivelog_pending_place_alert.json"
+    private const val PENDING_OPEN_ACTION_FILE = "drivelog_pending_open_action.json"
 
     private val fileLock = Any()
 
@@ -202,6 +204,29 @@ object DrivePrefs {
     fun isHipassAutoEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_HIPASS_AUTO_ENABLED, true)
 
+    /**
+     * 신한카드 '간편 모바일 명세서' 알림 중복 방지: 알림 본문 해시별 마지막 표시 시각을 저장하고,
+     * 같은 해시가 6시간 안에 다시 오면 false(재표시 안 함)를 돌려준다.
+     */
+    fun shouldPostShinhanStatementNotice(
+        context: Context,
+        dedupHash: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (dedupHash.isBlank()) return false
+        synchronized(fileLock) {
+            return try {
+                val p = prefs(context)
+                val raw = p.getString(KEY_STATEMENT_NOTICE_SEEN, "") ?: ""
+                val (show, next) = PaymentNotificationParser.recordStatementNoticeShown(raw, dedupHash, nowMs)
+                if (show) p.edit().putString(KEY_STATEMENT_NOTICE_SEEN, next).apply()
+                show
+            } catch (_: Exception) {
+                true
+            }
+        }
+    }
+
     // ===== 주유소·정비소·세차장 정차 알림 (웹 설정 ↔ 네이티브 공유) =====
     fun setFuelStationAlertEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_FUEL_STATION_ALERT_ENABLED, enabled).apply()
@@ -264,6 +289,38 @@ object DrivePrefs {
         synchronized(fileLock) {
             try {
                 val f = File(context.applicationContext.filesDir, PENDING_PLACE_ALERT_FILE)
+                if (f.exists()) f.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 알림 탭으로 앱이 열렸을 때 WebView가 차계부 기타 등록 모달을 열 수 있도록 보관하는 대기 액션. */
+    fun setPendingOpenAction(context: Context, json: JSONObject) {
+        synchronized(fileLock) {
+            try {
+                File(context.applicationContext.filesDir, PENDING_OPEN_ACTION_FILE)
+                    .writeText(json.toString(), Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun loadPendingOpenAction(context: Context): JSONObject? {
+        synchronized(fileLock) {
+            return try {
+                val f = File(context.applicationContext.filesDir, PENDING_OPEN_ACTION_FILE)
+                if (!f.exists()) null else JSONObject(f.readText(Charsets.UTF_8))
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun clearPendingOpenAction(context: Context) {
+        synchronized(fileLock) {
+            try {
+                val f = File(context.applicationContext.filesDir, PENDING_OPEN_ACTION_FILE)
                 if (f.exists()) f.delete()
             } catch (_: Exception) {
             }

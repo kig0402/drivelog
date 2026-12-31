@@ -21,6 +21,8 @@ class MainActivity : BridgeActivity() {
 
         // 주유소·정비소·세차장 정차 알림 탭으로 앱이 열린 경우 대기 알림 저장 (WebView 준비 후 입력 모달 오픈)
         handlePlaceAlertIntent(intent)
+        // 신한카드 간편 모바일 명세서 알림 탭 → 차계부 기타(하이패스) 등록 화면 대기 액션 저장
+        handleOpenActionIntent(intent)
 
         // Android back button / left-edge swipe: hand it to the WebView SPA history first
         // (see docs/app.js pushState/popstate: closes overlays and steps back through views).
@@ -62,6 +64,35 @@ class MainActivity : BridgeActivity() {
         setIntent(intent)
         // 이미 앱이 열려 있을 때 정차 알림을 탭한 경우
         handlePlaceAlertIntent(intent)
+        // 이미 앱이 열려 있을 때 신한카드 명세서 알림을 탭한 경우
+        handleOpenActionIntent(intent)
+    }
+
+    /**
+     * 알림 탭 인텐트의 open_tab / open_action extra를 WebView가 소비할 대기 액션으로 저장한다.
+     * 예: 신한카드 간편 모바일 명세서 알림 → open_tab=ledger, open_action=add_other_hipass.
+     */
+    private fun handleOpenActionIntent(intent: Intent?) {
+        if (intent == null) return
+        val openTab = intent.getStringExtra(DriveNotificationListener.EXTRA_OPEN_TAB) ?: ""
+        val openAction = intent.getStringExtra(DriveNotificationListener.EXTRA_OPEN_ACTION) ?: ""
+        if (openTab.isBlank() && openAction.isBlank()) return
+
+        // 같은 인텐트가 다시 전달되어도 중복 처리되지 않도록 extra 제거
+        intent.removeExtra(DriveNotificationListener.EXTRA_OPEN_TAB)
+        intent.removeExtra(DriveNotificationListener.EXTRA_OPEN_ACTION)
+
+        val pending = JSONObject().apply {
+            put("open_tab", openTab)
+            put("open_action", openAction)
+            put("ts", System.currentTimeMillis())
+        }
+        DrivePrefs.setPendingOpenAction(this, pending)
+
+        // WebView가 이미 떠 있으면(플러그인 리시버 등록됨) 즉시 해당 화면을 열도록 알린다.
+        sendBroadcast(Intent(DriveNotificationListener.BROADCAST_OPEN_ACTION).apply {
+            setPackage(packageName)
+        })
     }
 
     private fun handlePlaceAlertIntent(intent: Intent?) {
