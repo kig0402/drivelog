@@ -97,6 +97,13 @@ class DriveTrackingService : Service() {
         private const val MIN_DISTANCE_METERS = 6.0   // minimum movement between accepted points
         private const val STATIONARY_OVERRIDE_M = 18.0 // accept if moved >=18m even if speed field is 0
 
+        // v1.0.50: 일시정지 중 자동 재개(20km/h 이상) 감지용 가벼운 위치 수신
+        private const val PAUSE_WATCH_INTERVAL_MS = 3000L
+        private const val PAUSE_WATCH_MIN_INTERVAL_MS = 2000L
+        private const val PAUSE_WATCH_MIN_DISTANCE_M = 5f
+        private const val AUTO_RESUMED_NOTICE_MS = 10_000L
+        private const val AUTO_RESUMED_FLAG_TTL_MS = 15_000L
+
         @Volatile
         var isRunning: Boolean = false
             private set
@@ -143,6 +150,32 @@ class DriveTrackingService : Service() {
         var pausedAtMs: Long = 0L
             private set
 
+        // v1.0.50: 자동 재개 직후의 스냅샷에만 autoResumed=true를 한 번 실어 보낸다.
+        // 웹은 이 값을 보고 토스트를 띄우며, 한 번 읽히면 사라진다(재진입·지연 토스트 방지).
+        @Volatile
+        var lastAutoResumedAtMs: Long = 0L
+            private set
+
+        @Volatile
+        private var autoResumedPending: Boolean = false
+
+        private fun markAutoResumed(nowMs: Long) {
+            autoResumedPending = true
+            lastAutoResumedAtMs = nowMs
+        }
+
+        private fun resetAutoResumedState() {
+            autoResumedPending = false
+            lastAutoResumedAtMs = 0L
+        }
+
+        private fun consumeAutoResumedPending(nowMs: Long): Boolean {
+            val pending = autoResumedPending
+            autoResumedPending = false
+            if (!pending) return false
+            return (nowMs - lastAutoResumedAtMs) <= AUTO_RESUMED_FLAG_TTL_MS
+        }
+
         private fun elapsedMsAt(nowMs: Long): Long {
             if (!isRunning || currentStartTimeMs <= 0L) return 0L
             val effectiveEnd = if (isPaused && pausedAtMs > 0L) pausedAtMs else nowMs
@@ -178,6 +211,8 @@ class DriveTrackingService : Service() {
                 put("active", isRunning)
                 put("paused", isPaused)
                 put("pausedMs", pausedMsAt(nowMs))
+                put("autoResumed", consumeAutoResumedPending(nowMs))
+                put("lastAutoResumedAtMs", lastAutoResumedAtMs)
                 put("tripId", currentTripId)
                 put("startTimeMs", currentStartTimeMs)
                 put("elapsedSec", elapsedSec)
@@ -199,6 +234,11 @@ class DriveTrackingService : Service() {
     private var locationCallback: LocationCallback? = null
     private var fallbackLocationManager: LocationManager? = null
     private var fallbackListener: LocationListener? = null
+    // v1.0.50: 일시정지 중 자동 재개 감지용(주행 기록에는 누적하지 않음)
+    private var pausedLocationCallback: LocationCallback? = null
+    private var pausedFallbackListener: LocationListener? = null
+    private val autoResumeDetector = AutoResumeDetector()
+    private var autoResumedNoticeUntilMs: Long = 0L
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var lastAcceptedLocation: Location? = null
@@ -295,6 +335,9 @@ class DriveTrackingService : Service() {
         lastFixLocation = null
         lastMaintLookupMs = 0L
         lastPlaceLookupMs = 0L
+        autoResumeDetector.reset()
+        autoResumedNoticeUntilMs = 0L
+        resetAutoResumedState()
 
         synchronized(pointsLock) {
             livePoints.clear()
@@ -355,7 +398,7 @@ class DriveTrackingService : Service() {
         isRunning = true
         acquireWakeLock()
         startForegroundSafe()
-        if (!isPaused) startLocationUpdates()
+        if (isPaused) startPausedResumeWatch() else startLocationUpdates()
         mainHandler.removeCallbacks(notifTicker)
         mainHandler.postDelayed(notifTicker, 3000L)
         Log.i(TAG, "Restored START_STICKY drive tracking id=$currentTripId points=${livePoints.size} paused=$isPaused")
@@ -371,6 +414,8 @@ class DriveTrackingService : Service() {
     }
 
     private fun startLocationUpdates() {
+        // 자동 재개 감지용으로 돌던 일시정지 감시 콜백이 남아 있으면 정리한다.
+        removePausedWatchers()
         val hasFine = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.ACCESS_FINE_LOCATION
@@ -402,20 +447,113 @@ class DriveTrackingService : Service() {
         }
     }
 
-    private fun startFallbackLocationManager() {
+    /**
+     * v1.0.50 — 일시정지 중 자동 재개 감지용 가벼운 위치 수신.
+     * 일시정지 중 받은 좌표는 거리·경로 포인트·타이머에 절대 누적하지 않고,
+     * 20km/h 이상 주행이 연속으로 확인될 때만 자동으로 재개한다.
+     */
+    private fun startPausedResumeWatch() {
+        stopLocationUpdates()
+        if (!isRunning || !isPaused) return
+        val hasFine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine) {
+            Log.e(TAG, "ACCESS_FINE_LOCATION not granted; cannot watch speed for auto resume.")
+            return
+        }
+        autoResumeDetector.reset()
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, PAUSE_WATCH_INTERVAL_MS)
+            .setMinUpdateIntervalMillis(PAUSE_WATCH_MIN_INTERVAL_MS)
+            .setMinUpdateDistanceMeters(PAUSE_WATCH_MIN_DISTANCE_M)
+            .setWaitForAccurateLocation(false)
+            .build()
+        val cb = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                for (loc in result.locations) {
+                    onPausedLocation(loc)
+                }
+            }
+        }
+        pausedLocationCallback = cb
+        try {
+            fusedClient?.requestLocationUpdates(request, cb, Looper.getMainLooper())
+        } catch (e: Exception) {
+            Log.w(TAG, "Paused auto-resume watch failed (${e.message}), using LocationManager fallback")
+            pausedLocationCallback = null
+            startFallbackLocationManager(pausedWatch = true)
+        }
+    }
+
+    private fun startFallbackLocationManager(pausedWatch: Boolean = false) {
         try {
             val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
             fallbackLocationManager = lm
-            fallbackListener = object : LocationListener {
+            val listener = object : LocationListener {
                 override fun onLocationChanged(location: Location) {
-                    onNewLocation(location)
+                    if (pausedWatch) onPausedLocation(location) else onNewLocation(location)
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
             }
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 3f, fallbackListener!!, Looper.getMainLooper())
+            if (pausedWatch) {
+                pausedFallbackListener = listener
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    PAUSE_WATCH_INTERVAL_MS,
+                    PAUSE_WATCH_MIN_DISTANCE_M,
+                    listener,
+                    Looper.getMainLooper()
+                )
+            } else {
+                fallbackListener = listener
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 3f, listener, Looper.getMainLooper())
+            }
         } catch (e: Exception) {
             Log.e(TAG, "LocationManager fallback failed: ${e.message}")
+        }
+    }
+
+    private fun removePausedWatchers() {
+        try {
+            pausedLocationCallback?.let { fusedClient?.removeLocationUpdates(it) }
+        } catch (_: Exception) {
+        }
+        pausedLocationCallback = null
+        try {
+            pausedFallbackListener?.let { fallbackLocationManager?.removeUpdates(it) }
+        } catch (_: Exception) {
+        }
+        pausedFallbackListener = null
+    }
+
+    /**
+     * 일시정지 중 위치 콜백: 자동 재개 판정에만 쓰고 주행 기록에는 아무것도 누적하지 않는다.
+     * 20km/h 이상이 연속으로 확인되면 그 좌표를 새 기준점으로 삼아 자동 재개한다.
+     */
+    private fun onPausedLocation(loc: Location) {
+        if (!isRunning || !isPaused) return
+        val tsMs = if (loc.time > 0) loc.time else System.currentTimeMillis()
+        // 일시정지 시작 이전에 잡힌 늦은 좌표는 판정에 쓰지 않는다.
+        if (pausedAtMs > 0L && tsMs < pausedAtMs - 1000L) return
+        val fix = AutoResumeDetector.Fix(
+            lat = loc.latitude,
+            lng = loc.longitude,
+            timeMs = tsMs,
+            hasSpeed = loc.hasSpeed(),
+            speedMps = if (loc.hasSpeed()) loc.speed else 0f,
+            hasAccuracy = loc.hasAccuracy(),
+            accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else 0f
+        )
+        val decision = autoResumeDetector.offer(fix)
+        if (decision == AutoResumeDetector.Decision.TRIGGER) {
+            val speedKmh = autoResumeDetector.lastSpeedKmh
+            Log.i(
+                TAG,
+                "Auto-resume triggered: speed=${"%.1f".format(speedKmh)}km/h accuracy=${"%.1f".format(loc.accuracy)}m"
+            )
+            resumeTracking(auto = true, resumeLocation = loc, resumeSpeedKmh = speedKmh)
         }
     }
 
@@ -588,6 +726,9 @@ class DriveTrackingService : Service() {
         isPaused = false
         pausedAtMs = 0L
         pausedMsTotal = 0L
+        autoResumeDetector.reset()
+        autoResumedNoticeUntilMs = 0L
+        resetAutoResumedState()
     }
 
     /**
@@ -600,10 +741,13 @@ class DriveTrackingService : Service() {
         if (!isRunning || isPaused) return
         isPaused = true
         pausedAtMs = System.currentTimeMillis()
-        stopLocationUpdates()
+        // v1.0.50: 완전히 끄지 않고 자동 재개(20km/h 이상) 감지만을 위한 가벼운 위치 수신으로 전환한다.
+        // 이 수신에서 받은 좌표는 거리·경로 포인트·타이머에 절대 누적하지 않는다.
+        startPausedResumeWatch()
         placeStopAnchor = null
         lastFixLocation = null
         currentSpeedKmh = 0.0
+        autoResumedNoticeUntilMs = 0L
         saveCheckpoint()
         updateNotification()
         sendLiveUpdateBroadcast()
@@ -615,19 +759,31 @@ class DriveTrackingService : Service() {
      * 재개 직후 첫 좌표는 lastAcceptedLocation=null 로 받아 새 기준점(origin)이 되므로
      * 일시정지 전 좌표와의 사이에 거리 합산·직선 점프가 생기지 않는다.
      */
-    private fun resumeTracking() {
+    private fun resumeTracking(auto: Boolean = false, resumeLocation: Location? = null, resumeSpeedKmh: Double = 0.0) {
         if (!isRunning || !isPaused) return
         val now = System.currentTimeMillis()
-        if (pausedAtMs > 0L) pausedMsTotal += (now - pausedAtMs).coerceAtLeast(0L)
+        pausedMsTotal = AutoResumeDetector.settlePausedMs(pausedMsTotal, pausedAtMs, now)
         pausedAtMs = 0L
         isPaused = false
-        lastAcceptedLocation = null
-        currentSpeedKmh = 0.0
+        autoResumeDetector.reset()
+        if (auto && resumeLocation != null) {
+            // 자동 재개: 20km/h 이상을 확인한 바로 그 좌표를 새 기준점으로 삼는다 →
+            // 일시정지 중 이동분이나 정차 중 점프가 거리로 누적되지 않는다.
+            lastAcceptedLocation = resumeLocation
+            lastFixLocation = resumeLocation
+            placeStopAnchor = null
+            currentSpeedKmh = resumeSpeedKmh.coerceIn(0.0, 200.0)
+            autoResumedNoticeUntilMs = now + AUTO_RESUMED_NOTICE_MS
+            markAutoResumed(now)
+        } else {
+            lastAcceptedLocation = null
+            currentSpeedKmh = 0.0
+        }
         startLocationUpdates()
         saveCheckpoint()
         updateNotification()
         sendLiveUpdateBroadcast()
-        Log.i(TAG, "Resumed drive tracking id=$currentTripId pausedTotalMs=$pausedMsTotal")
+        Log.i(TAG, "Resumed drive tracking id=$currentTripId auto=$auto pausedTotalMs=$pausedMsTotal")
     }
 
     private fun stopLocationUpdates() {
@@ -641,6 +797,7 @@ class DriveTrackingService : Service() {
         } catch (_: Exception) {
         }
         fallbackListener = null
+        removePausedWatchers()
     }
 
     private fun saveCheckpoint() {
@@ -722,7 +879,9 @@ class DriveTrackingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val elapsedSec = elapsedMsAt(System.currentTimeMillis()) / 1000L
+        val nowMs = System.currentTimeMillis()
+        val showAutoResumeNotice = !isPaused && autoResumedNoticeUntilMs > nowMs
+        val elapsedSec = elapsedMsAt(nowMs) / 1000L
         val mins = elapsedSec / 60
         val secs = elapsedSec % 60
         val distKm = currentDistanceMeters / 1000.0
@@ -733,6 +892,12 @@ class DriveTrackingService : Service() {
                 "⏸ 일시정지 중 · %s · %.2f km · %02d:%02d",
                 modeLabel, distKm, mins, secs
             )
+        } else if (showAutoResumeNotice) {
+            String.format(
+                Locale.KOREA,
+                "20km/h 이상 감지 · 주행 기록을 자동으로 재개했어요 · %.2f km · %02d:%02d",
+                distKm, mins, secs
+            )
         } else {
             String.format(
                 Locale.KOREA,
@@ -740,7 +905,11 @@ class DriveTrackingService : Service() {
                 modeLabel, distKm, mins, secs, currentSpeedKmh
             )
         }
-        val title = if (isPaused) "드라이브로그 · 주행 일시정지 중" else "드라이브로그 · 주행 기록 중"
+        val title = when {
+            isPaused -> "드라이브로그 · 주행 일시정지 중"
+            showAutoResumeNotice -> "드라이브로그 · 주행 자동 재개됨"
+            else -> "드라이브로그 · 주행 기록 중"
+        }
 
         val togglePauseIntent = Intent(this, DriveTrackingService::class.java).apply {
             action = if (isPaused) ACTION_RESUME else ACTION_PAUSE

@@ -2766,9 +2766,16 @@
   // 새 APK(v1.0.46+)의 네이티브 스냅샷에는 paused 필드가 있다. 구 APK(v1.0.45 이하) 스냅샷에는
   // 없으므로 그 경우 일시정지 버튼을 숨겨 기존 동작(항상 기록)을 그대로 유지한다.
   let nativePauseSupported = true;
+  // v1.0.50: 자동 재개(autoResumed 필드)를 지원하는 네이티브인지. 구 APK(v1.0.49 이하)에는 없으므로 힌트를 숨긴다.
+  let nativeAutoResumeSupported = true;
 
   function isPauseSupported() {
     return !nativePlugin() || nativePauseSupported;
+  }
+
+  function isAutoResumeSupported() {
+    // 자동 재개는 네이티브(v1.0.50+)에서만 동작한다. 브라우저 기록·구 APK에서는 힌트를 숨긴다.
+    return !!nativePlugin() && nativeAutoResumeSupported;
   }
 
   function updateLiveBannerUI() {
@@ -2784,11 +2791,15 @@
 
     const titleEl = document.getElementById('liveBannerTitle');
     const badgeEl = document.getElementById('livePausedBadge');
+    const hintEl = document.getElementById('livePausedHint');
     if (titleEl) {
       titleEl.textContent = liveState.source === 'bluetooth' ? '🔵 차량 블루투스 자동 주행 기록 중' : '🚗 주행 기록 중';
       titleEl.classList.toggle('hidden', paused);
     }
     if (badgeEl) badgeEl.classList.toggle('hidden', !paused);
+    // v1.0.50: 일시정지 중에는 20km/h 이상 주행 시 자동 재개된다는 힌트를 함께 보여 준다
+    // (자동 재개를 지원하지 않는 구 APK·브라우저 기록에서는 숨긴다)
+    if (hintEl) hintEl.classList.toggle('hidden', !(paused && isAutoResumeSupported()));
 
     const pauseBtn = document.getElementById('btnPauseLive');
     if (pauseBtn) {
@@ -2842,7 +2853,7 @@
     liveState.paused = next;
     if (next) liveState.currentSpeedKmh = 0;
     updateLiveBannerUI();
-    showToast(next ? '주행을 일시정지했습니다. 재개를 누르면 이어서 기록합니다.' : '주행을 재개했습니다.');
+    showToast(next ? (isAutoResumeSupported() ? '주행을 일시정지했습니다. 20km/h 이상 주행하면 자동으로 재개돼요.' : '주행을 일시정지했습니다. 재개를 누르면 이어서 기록합니다.') : '주행을 재개했습니다.');
   }
 
   async function toggleManualDrive() {
@@ -3075,6 +3086,7 @@
       // Listen for live updates & trip finished events from DriveTrackingService
       np.addListener('liveUpdate', (snap) => {
         if (snap && !Object.prototype.hasOwnProperty.call(snap, 'paused')) nativePauseSupported = false;
+        if (snap && !Object.prototype.hasOwnProperty.call(snap, 'autoResumed')) nativeAutoResumeSupported = false;
         liveState.active = Boolean(snap.active);
         liveState.paused = Boolean(snap.paused);
         liveState.pausedMs = Number(snap.pausedMs || 0);
@@ -3091,6 +3103,13 @@
           }
         }
         updateLiveBannerUI();
+        // v1.0.50: 네이티브가 20km/h 이상을 감지해 일시정지를 자동으로 해제했을 때만 토스트로 알린다.
+        // (구 APK 스냅샷에는 autoResumed 필드가 없으므로 undefined → 표시하지 않음)
+        if (snap && snap.autoResumed === true) {
+          liveState.paused = false;
+          updateLiveBannerUI();
+          showToast('20km/h 이상 감지되어 주행 기록을 자동으로 재개했어요');
+        }
         const manualBtn = document.getElementById('btnManualDrive');
         if (manualBtn) {
           manualBtn.textContent = liveState.active ? '■ 주행 종료' : '▶ 수동 주행 시작';
@@ -3116,6 +3135,7 @@
       // Check if tracking is currently active
       const status = await np.getTrackingStatus();
       if (status && !Object.prototype.hasOwnProperty.call(status, 'paused')) nativePauseSupported = false;
+      if (status && !Object.prototype.hasOwnProperty.call(status, 'autoResumed')) nativeAutoResumeSupported = false;
       if (status?.active) {
         liveState.active = true;
         liveState.paused = Boolean(status.paused);

@@ -260,6 +260,18 @@ button {
   white-space: nowrap;
 }
 
+/* v1.0.50: 일시정지 중 20km/h 이상 주행 시 자동 재개 힌트 */
+.live-paused-hint {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.2px;
+  color: #fff7e6;
+  white-space: nowrap;
+}
+
 .live-banner-stats {
   font-size: 12px;
   opacity: 0.92;
