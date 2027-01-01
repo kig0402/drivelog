@@ -3401,6 +3401,7 @@
       }
       await np.acknowledgePendingTrips({ ids: ackIds });
       showToast(`백그라운드 주행기록 ${trips.length}건을 불러왔습니다.`);
+      scheduleAutoBackupCheck(600);
     } catch (e) {
       console.warn('[DriveLog] pullPendingNativeTrips failed:', e);
     }
@@ -3426,6 +3427,7 @@
     renderSettingsPlaceTags();
     applyTheme();
     applyFontScale();
+    updateAutoBackupSettingsUI();
     document.getElementById('settingsModal').classList.remove('hidden');
     await refreshPermissionsUI();
   }
@@ -3523,14 +3525,18 @@
   }
 
   // JSON Backup Export & Import
-  function exportBackupJson() {
-    const payload = {
+  function buildBackupPayload() {
+    return {
       app: 'drivelog',
       version: 1,
       exportedAt: new Date().toISOString(),
       settings,
       trips: store.trips
     };
+  }
+
+  function exportBackupJson() {
+    const payload = buildBackupPayload();
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -3582,6 +3588,174 @@
       }
     };
     reader.readAsText(file);
+  }
+
+  /* ---------- 매월 1일 자동 백업 (Download/DriveLog/drivelog-latest-backup.json 덮어쓰기) ----------
+     · Asia/Seoul 기준 YYYY-MM 이 localStorage 의 drivelog_lastAutoBackupMonth 와 다를 때
+       앱 실행 · 포그라운드 복귀 · 데이터 로드 완료 시 조용히 1회 자동 백업(월 1회)
+     · 실제 주행기록이 1건 이상 있을 때만 실행 — 기본 빈 car(내 자동차·0km)와 빈 trips 는 절대 덮어쓰지 않는다
+     · 성공 시에만 lastAutoBackupMonth = YYYY-MM 저장 + 은은한 완료 토스트
+     · 네이티브 플러그인(DriveLogNative.saveBackupOverwrite)이 없거나 구 APK 면 수동 버튼은 일반 다운로드로 폴백 */
+  const AUTO_BACKUP_FOLDER = 'DriveLog';
+  const AUTO_BACKUP_FILE = 'drivelog-latest-backup.json';
+  const AUTO_BACKUP_PATH = `Download/${AUTO_BACKUP_FOLDER}/${AUTO_BACKUP_FILE}`;
+  const AUTO_BACKUP_MONTH_KEY = 'drivelog_lastAutoBackupMonth';
+  const AUTO_BACKUP_ON_KEY = 'drivelog_autoBackupMonthly';
+  const AUTO_BACKUP_INFO_KEY = 'drivelog_lastAutoBackupInfo';
+  let autoBackupRunning = false;
+  let autoBackupCheckTimer = null;
+  let nativeBackupUnavailable = false;
+
+  function seoulYearMonth(date = new Date()) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit' }).formatToParts(date);
+      const y = parts.find((p) => p.type === 'year')?.value;
+      const m = parts.find((p) => p.type === 'month')?.value;
+      if (y && m) return `${y}-${m}`;
+    } catch {}
+    const k = new Date(date.getTime() + 9 * 3600 * 1000);
+    return `${k.getUTCFullYear()}-${String(k.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  function isAutoBackupEnabled() {
+    try { return localStorage.getItem(AUTO_BACKUP_ON_KEY) !== '0'; } catch { return true; }
+  }
+  function setAutoBackupEnabled(on) {
+    try { localStorage.setItem(AUTO_BACKUP_ON_KEY, on ? '1' : '0'); } catch {}
+  }
+  function getLastAutoBackupMonth() {
+    try { return localStorage.getItem(AUTO_BACKUP_MONTH_KEY) || ''; } catch { return ''; }
+  }
+  function setLastAutoBackupMonth(ym) {
+    try { localStorage.setItem(AUTO_BACKUP_MONTH_KEY, ym); } catch {}
+  }
+  function getLastAutoBackupInfo() {
+    try { return JSON.parse(localStorage.getItem(AUTO_BACKUP_INFO_KEY) || 'null'); } catch { return null; }
+  }
+  function saveLastAutoBackupInfo(obj) {
+    try { localStorage.setItem(AUTO_BACKUP_INFO_KEY, JSON.stringify(obj)); } catch {}
+  }
+  function formatBackupStamp(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    try {
+      return new Intl.DateTimeFormat('ko-KR', {
+        timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hour12: false
+      }).format(d);
+    } catch { return d.toLocaleString('ko-KR'); }
+  }
+  function nativeBackupPlugin() {
+    if (nativeBackupUnavailable) return null;
+    const np = nativePlugin();
+    if (!np || typeof np.saveBackupOverwrite !== 'function') return null;
+    return np;
+  }
+  // 실제 기록이 1건 이상 있는지 — 기본 빈 car(내 자동차·0km) + 빈 trips + 빈 로그는 백업 금지
+  function hasRealDriveData() {
+    const trips = Array.isArray(store.trips) ? store.trips : [];
+    if (trips.some((t) => t && !String(t.id || '').startsWith('demo-'))) return true;
+    try {
+      if (!isDefaultEmptyCarObj(buildLocalCarPayloadObj())) return true;
+    } catch {}
+    if (Number(store.car?.odometer || 0) > 0) return true;
+    return ['fuelLogs', 'maintenanceLogs', 'washLogs', 'otherLogs', 'customAlerts']
+      .some((k) => Array.isArray(store[k]) && store[k].length > 0);
+  }
+  function updateAutoBackupSettingsUI() {
+    const chk = document.getElementById('chkAutoBackupMonthly');
+    if (chk) chk.checked = isAutoBackupEnabled();
+    const infoEl = document.getElementById('autoBackupLastInfo');
+    if (!infoEl) return;
+    const info = getLastAutoBackupInfo();
+    const lines = [];
+    if (info && info.at) {
+      const label = info.trigger === 'manual' ? '최근 수동 백업' : '최근 자동 백업';
+      lines.push(`${label}: ${formatBackupStamp(info.at)} · ${info.path || AUTO_BACKUP_PATH}`);
+    } else {
+      lines.push('최근 자동 백업 기록이 아직 없어요.');
+    }
+    if (!nativeBackupPlugin()) {
+      lines.push('이 환경에서는 [지금 JSON 덮어쓰기 백업]을 누르면 일반 다운로드로 저장돼요. (Android APK에서 Download/DriveLog 덮어쓰기 지원)');
+    } else if (!isAutoBackupEnabled()) {
+      lines.push('매월 1일 자동 백업이 꺼져 있어요.');
+    }
+    infoEl.textContent = lines.join(' ');
+  }
+  // 네이티브 Download/DriveLog/ 고정 파일명 덮어쓰기 저장 (플러그인 1회 호출)
+  async function writeNativeBackup(trigger) {
+    const np = nativeBackupPlugin();
+    if (!np || autoBackupRunning || !hasRealDriveData()) return false;
+    autoBackupRunning = true;
+    try {
+      const jsonText = JSON.stringify(buildBackupPayload(), null, 2);
+      JSON.parse(jsonText); // 유효한 JSON 인지 확인
+      const res = await np.saveBackupOverwrite({ folder: AUTO_BACKUP_FOLDER, fileName: AUTO_BACKUP_FILE, content: jsonText });
+      const ok = !!(res && (res.ok === true || res.ok === 'true'));
+      if (ok) {
+        saveLastAutoBackupInfo({ at: new Date().toISOString(), path: (res && res.path) || AUTO_BACKUP_PATH, trigger, month: seoulYearMonth() });
+        updateAutoBackupSettingsUI();
+      }
+      return ok;
+    } catch (e) {
+      const msg = String(e?.message || e || '');
+      if (/not implemented|not found|UNIMPLEMENTED/i.test(msg)) nativeBackupUnavailable = true;
+      return false;
+    } finally {
+      autoBackupRunning = false;
+    }
+  }
+  async function maybeRunMonthlyAutoBackup() {
+    if (!nativeBackupPlugin()) return false;
+    if (!isAutoBackupEnabled()) return false;
+    if (autoBackupRunning) return false;
+    if (!hasRealDriveData()) return false;
+    const ym = seoulYearMonth();
+    if (getLastAutoBackupMonth() === ym) return false;
+    const ok = await writeNativeBackup('monthly');
+    if (ok) {
+      setLastAutoBackupMonth(ym);
+      showToast(`매월 1일 자동 백업 완료 · ${AUTO_BACKUP_PATH}`, 3800);
+    }
+    return ok;
+  }
+  function scheduleAutoBackupCheck(delay = 700) {
+    if (autoBackupCheckTimer) clearTimeout(autoBackupCheckTimer);
+    autoBackupCheckTimer = setTimeout(() => {
+      autoBackupCheckTimer = null;
+      maybeRunMonthlyAutoBackup();
+    }, delay);
+  }
+  function triggerLatestBackupDownload(jsonText) {
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = AUTO_BACKUP_FILE;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast(`브라우저 다운로드로 ${AUTO_BACKUP_FILE} 저장을 요청했습니다.`);
+  }
+  async function runManualBackupOverwrite() {
+    if (!hasRealDriveData()) {
+      showToast('백업할 주행기록이 없어요. 기록이 생긴 뒤에 백업해 주세요.');
+      return false;
+    }
+    if (!nativeBackupPlugin()) {
+      triggerLatestBackupDownload(JSON.stringify(buildBackupPayload(), null, 2));
+      return true;
+    }
+    if (autoBackupRunning) {
+      showToast('백업이 이미 진행 중이에요.');
+      return false;
+    }
+    const ok = await writeNativeBackup('manual');
+    if (ok) showToast(`지금 JSON 덮어쓰기 백업 완료 · ${AUTO_BACKUP_PATH}`, 3800);
+    else if (nativeBackupUnavailable) triggerLatestBackupDownload(JSON.stringify(buildBackupPayload(), null, 2));
+    else showToast('백업 파일을 저장하지 못했어요. 저장 공간을 확인해 주세요.');
+    return ok;
   }
 
   // ==================== Firebase Real-Time Sync (harutodo-bf5c7) ====================
@@ -3834,6 +4008,7 @@
       }
       // Push any local-only trips up after initial snapshot
       pushDiffToFirebase();
+      scheduleAutoBackupCheck(700); // 클라우드 주행기록 로드 완료 후 이번 달 자동 백업 점검
     });
 
     // 2. Dedicated drivelog_meta listener
@@ -3888,8 +4063,9 @@
             }
           } catch {}
           // mylog 마이그레이션 확인이 끝난 뒤에만 car 푸시를 허용한다
-          fbCarLoaded = true;
+          fbCarLoaded = true
           if (migrated) pushDiffToFirebase();
+          scheduleAutoBackupCheck(700);
         } else {
           fbCarLoaded = true;
         }
@@ -3936,6 +4112,7 @@
         console.info('[DriveLog] Kept local light care items missing from remote car snapshot; pushing local state.');
         scheduleFirebaseSync();
       }
+      scheduleAutoBackupCheck(700);
     });
 
     fbUnsubs.push(unsubTrips, unsubMeta, unsubCar);
@@ -4647,6 +4824,28 @@
 
     // Data management & GPX
     document.getElementById('btnExportJson').addEventListener('click', exportBackupJson);
+    const chkAutoBackupMonthly = document.getElementById('chkAutoBackupMonthly');
+    if (chkAutoBackupMonthly) {
+      chkAutoBackupMonthly.addEventListener('change', async () => {
+        setAutoBackupEnabled(chkAutoBackupMonthly.checked);
+        if (chkAutoBackupMonthly.checked) {
+          const ran = await maybeRunMonthlyAutoBackup();
+          if (!ran) {
+            if (!nativeBackupPlugin()) showToast('매월 1일 자동 백업을 켰어요 · Android APK에서 Download/DriveLog 덮어쓰기로 저장돼요');
+            else if (!hasRealDriveData()) showToast('매월 1일 자동 백업을 켰어요 · 주행기록이 생기면 이번 달 첫 실행 때 백업해요');
+            else if (getLastAutoBackupMonth() === seoulYearMonth()) showToast('매월 1일 자동 백업을 켰어요 · 이번 달 자동 백업은 이미 끝났어요');
+            else showToast('매월 1일 자동 백업을 켰어요');
+          }
+        } else {
+          showToast('매월 1일 자동 백업을 껐어요');
+        }
+        updateAutoBackupSettingsUI();
+      });
+    }
+    const btnBackupOverwriteNow = document.getElementById('btnBackupOverwriteNow');
+    if (btnBackupOverwriteNow) {
+      btnBackupOverwriteNow.addEventListener('click', () => { runManualBackupOverwrite(); });
+    }
     document.getElementById('btnImportJson').addEventListener('click', () => document.getElementById('jsonFileInput').click());
     document.getElementById('jsonFileInput').addEventListener('change', (e) => {
       if (e.target.files?.[0]) importBackupJson(e.target.files[0]);
@@ -6973,6 +7172,12 @@
   bindEvents();
   initFirebase();
   renderAll();
+  updateAutoBackupSettingsUI();
+  scheduleAutoBackupCheck(900); // 앱 실행 시 이번 달 자동 백업 점검
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') scheduleAutoBackupCheck(900); // 포그라운드 복귀
+  });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) scheduleAutoBackupCheck(900); });
   const deepLinkDate = readDeepLinkDate();
   if (deepLinkDate) applyDeepLinkDate(deepLinkDate);
   initDriveLogBackNavigation();

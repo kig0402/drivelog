@@ -4,13 +4,16 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +25,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -689,6 +693,85 @@ class DriveLogPlugin : Plugin() {
             )
         )
         return Pair(easting, northing)
+    }
+
+    /* ============================================================
+       v1.0.51(versionCode 17) — 매월 1일 자동 백업: Download/DriveLog/ 고정 파일명 덮어쓰기
+       · 웹이 saveBackupOverwrite({ folder, fileName, content }) 를 1회 호출
+       · Android 10+ (API 29+): MediaStore.Downloads 에서 같은 RELATIVE_PATH·DISPLAY_NAME 기존 사본을 먼저 삭제한 뒤
+         IS_PENDING 으로 새로 생성 → "(1)", "(2)" 사본 없이 항상 최신 1벌만 유지
+       · Android 9 이하: 공용 Downloads/DriveLog 직접 덮어쓰기(권한 없으면 앱 전용 폴더로 폴백)
+       ============================================================ */
+    @PluginMethod
+    fun saveBackupOverwrite(call: PluginCall) {
+        val folder = sanitizeBackupFolder(call.getString("folder") ?: "DriveLog")
+        val fileName = sanitizeBackupFileName(call.getString("fileName") ?: "drivelog-latest-backup.json")
+        val content = call.getString("content") ?: ""
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val ok = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relPath = Environment.DIRECTORY_DOWNLOADS + "/" + folder + "/"
+                // 1) 같은 이름의 기존 항목(이 앱이 만든 것) 제거 → 덮어쓰기
+                try {
+                    val sel = MediaStore.Downloads.RELATIVE_PATH + " = ? AND " + MediaStore.Downloads.DISPLAY_NAME + " = ?"
+                    context.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, sel, arrayOf(relPath, fileName))
+                } catch (_: Exception) {}
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                    put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri == null) {
+                    false
+                } else {
+                    val written = try {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                            true
+                        } ?: false
+                    } catch (_: Exception) { false }
+                    if (written) {
+                        val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                        try { context.contentResolver.update(uri, done, null, null) } catch (_: Exception) {}
+                    } else {
+                        try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                    }
+                    written
+                }
+            } else {
+                val granted = hasPerm(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                @Suppress("DEPRECATION")
+                val baseDir = if (granted) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    else (context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir)
+                val dir = File(baseDir, folder)
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, fileName)
+                dest.outputStream().use { out -> out.write(bytes) }
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+        call.resolve(JSObject().apply {
+            put("ok", ok)
+            put("folder", folder)
+            put("fileName", fileName)
+            put("path", "Download/$folder/$fileName")
+            put("bytes", bytes.size)
+        })
+    }
+
+    private fun sanitizeBackupFolder(folder: String): String {
+        val cleaned = folder.trim().replace(Regex("[^A-Za-z0-9_-]"), "")
+        return cleaned.ifBlank { "DriveLog" }
+    }
+
+    private fun sanitizeBackupFileName(fileName: String): String {
+        val cleaned = fileName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        return cleaned.ifBlank { "drivelog-latest-backup.json" }
     }
 
     private fun hasPerm(permission: String): Boolean =
