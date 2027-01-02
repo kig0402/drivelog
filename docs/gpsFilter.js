@@ -16,7 +16,18 @@
     KALMAN_MEAS_ACC_M: 10.0,       // Measurement noise assumption (m)
     RDP_EPSILON_METERS: 6.0,       // Douglas-Peucker simplification tolerance (m)
     OSRM_MATCH_URL: 'https://router.project-osrm.org/match/v1/driving/',
-    OSRM_CHUNK_SIZE: 85,           // Safe URL length chunk size for OSRM Match API
+    OSRM_ROUTE_URL: 'https://router.project-osrm.org/route/v1/driving/',
+    // 2027-01-02 (v1.0.52): 공개 OSRM 데모 서버의 /match 는 trace 좌표를 요청당 10개까지만 받는다
+    // (11개 이상 → HTTP 400 TooBig "Too many trace coordinates"). 청크를 10개(겹침 1점)로 제한한다.
+    OSRM_CHUNK_SIZE: 10,           // Max trace coordinates per OSRM /match request (demo server limit)
+    OSRM_MATCH_RADIUS_LADDER: Object.freeze([35, 100, 300]), // NoMatch 시 넓혀 재시도하는 GPS 표준편차(m)
+    OSRM_MATCH_THIN_M: 30.0,       // 매칭 입력 전 좌표 간 최소 간격(m)
+    OSRM_GAP_SPLIT_M: 150.0,       // 이 이상 GPS 공백은 별도 트랙으로 나눠 매칭하고 /route 로 연결
+    OSRM_BRIDGE_MIN_M: 25.0,       // 도로 매칭 조각 사이가 이보다 벌어지면 /route 로 도로 경로 연결
+    OSRM_REQUEST_GAP_MS: 80,       // 공개 서버 예절: 연속 요청 사이 간격
+    OSRM_RETRY_DELAY_MS: 250,      // NoMatch 반경 완화 재시도 전 대기
+    OSRM_MAX_DETOUR_RATIO: 5.0,    // 결과가 원본보다 비정상적으로 길면(우회 오류) 폴백
+    ROAD_MATCH_VERSION: 2,         // 도로 보정 파이프라인 버전 (올리면 기존 기록 자동 재보정)
     OSRM_TIMEOUT_MS: 8000
   });
 
@@ -219,74 +230,289 @@
     return Math.round((totalM / 1000) * 100) / 100;
   }
 
-  /**
-   * 5. Optional OSRM Match API (Map Matching / Road Snapping).
-   * Falls back cleanly to local Kalman + RDP route on network error or non-Ok response.
-   */
-  async function snapRouteToOSRM(rawPoints) {
-    const localSmoothed = smoothDriveRoute(rawPoints);
-    if (localSmoothed.length < 2 || !navigator.onLine) {
-      return { points: localSmoothed, matched: false };
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function polylineLengthMeters(coords) {
+    if (!Array.isArray(coords) || coords.length < 2) return 0;
+    let total = 0;
+    for (let i = 1; i < coords.length; i++) {
+      total += haversineMeters(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
     }
+    return total;
+  }
 
-    // Downsample before OSRM if very dense (keeping ~15m+ spacing)
-    const sampled = simplifyRDP(localSmoothed, 10.0);
-    if (sampled.length < 2) {
-      return { points: localSmoothed, matched: false };
+  function coordParam(p) {
+    return `${p[1].toFixed(6)},${p[0].toFixed(6)}`;
+  }
+
+  function geometryToLatLngs(geometry) {
+    const coords = geometry && geometry.coordinates;
+    if (!Array.isArray(coords)) return [];
+    const out = [];
+    for (let i = 0; i < coords.length; i++) {
+      const c = coords[i];
+      if (!Array.isArray(c) || c.length < 2) continue;
+      const lng = Number(c[0]);
+      const lat = Number(c[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      out.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6]);
     }
+    return out;
+  }
 
-    const chunkSize = CONFIG.OSRM_CHUNK_SIZE;
-    const merged = [];
+  function appendUniqueCoords(target, coords) {
+    if (!Array.isArray(coords)) return;
+    for (let i = 0; i < coords.length; i++) {
+      const c = coords[i];
+      const last = target[target.length - 1];
+      if (last && last[0] === c[0] && last[1] === c[1]) continue;
+      target.push(c);
+    }
+  }
 
+  /** 150m 이상 벌어진 GPS 공백을 기준으로 트랙을 나눈다 (공백은 나중에 /route 로 도로 연결). */
+  function splitTraceAtGaps(coords, gapM = CONFIG.OSRM_GAP_SPLIT_M) {
+    const runs = [];
+    let cur = [];
+    for (let i = 0; i < (coords || []).length; i++) {
+      const p = coords[i];
+      if (cur.length) {
+        const prev = cur[cur.length - 1];
+        if (haversineMeters(prev[0], prev[1], p[0], p[1]) > gapM) {
+          runs.push(cur);
+          cur = [];
+        }
+      }
+      cur.push(p);
+    }
+    if (cur.length) runs.push(cur);
+    return runs;
+  }
+
+  /** 매칭 입력 전 좌표를 minStepM 간격으로 솎아낸다 (요청 수를 줄이고 공개 서버 부담을 낮춘다). */
+  function thinTraceForMatch(coords, minStepM = CONFIG.OSRM_MATCH_THIN_M) {
+    if (!Array.isArray(coords) || coords.length <= 2) return (coords || []).slice();
+    const out = [coords[0]];
+    for (let i = 1; i < coords.length - 1; i++) {
+      const last = out[out.length - 1];
+      if (haversineMeters(last[0], last[1], coords[i][0], coords[i][1]) >= minStepM) out.push(coords[i]);
+    }
+    const tail = coords[coords.length - 1];
+    const lastKept = out[out.length - 1];
+    if (lastKept[0] !== tail[0] || lastKept[1] !== tail[1]) out.push(tail);
+    return out;
+  }
+
+  /** 좌표 배열을 maxLen(기본 10) 이하 청크로 나눈다. 청크 경계는 1점을 겹쳐 매칭 결과가 끊기지 않게 한다. */
+  function chunkTrace(points, maxLen = CONFIG.OSRM_CHUNK_SIZE) {
+    if (!Array.isArray(points) || points.length < 2) return [];
+    if (points.length <= maxLen) return [points.slice()];
+    const chunks = [];
+    let start = 0;
+    while (start < points.length - 1) {
+      const chunk = points.slice(start, start + maxLen);
+      if (chunk.length >= 2) chunks.push(chunk);
+      if (start + maxLen >= points.length) break;
+      start += maxLen - 1;
+    }
+    return chunks;
+  }
+
+  // 한 번의 snapRouteToOSRM 실행 중 서버 다운(네트워크 오류·429·5xx)이 확인되면 남은 청크 요청을 건너뛴다.
+  let osrmUnavailable = false;
+
+  async function fetchOsrmJson(url) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CONFIG.OSRM_TIMEOUT_MS);
     try {
-      for (let start = 0; start < sampled.length; start += chunkSize - 1) {
-        const chunk = sampled.slice(start, start + chunkSize);
-        if (chunk.length < 2) break;
+      const res = await fetch(url, { signal: controller.signal });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (_) {}
+      if (res.status === 0 || res.status === 429 || res.status >= 500) osrmUnavailable = true;
+      return { ok: res.ok, status: res.status, data };
+    } catch (_) {
+      osrmUnavailable = true; // 타임아웃·네트워크 끊김
+      return { ok: false, status: 0, data: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
-        const coordStr = chunk.map((p) => `${p[1].toFixed(6)},${p[0].toFixed(6)}`).join(';');
-        const radiuses = chunk.map(() => '25').join(';');
-        const url = `${CONFIG.OSRM_MATCH_URL}${coordStr}?geometries=geojson&overview=full&tidy=true&radiuses=${radiuses}`;
-
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), CONFIG.OSRM_TIMEOUT_MS);
-        let res;
-        try {
-          res = await fetch(url, { signal: controller.signal });
-        } finally {
-          clearTimeout(timer);
+  /**
+   * /match 한 청크(≤10 좌표). NoMatch/NoSegment 면 radiuses 를 넓혀 재시도.
+   * TooBig · 429 · 5xx · 네트워크 오류는 반경을 바꿔도 소용없으므로 즉시 null.
+   */
+  async function requestOsrmMatchChunk(chunk) {
+    const coords = chunk.map(coordParam).join(';');
+    const ladder = CONFIG.OSRM_MATCH_RADIUS_LADDER;
+    for (let i = 0; i < ladder.length; i++) {
+      const radius = ladder[i];
+      const radiuses = chunk.map(() => String(radius)).join(';');
+      const url = `${CONFIG.OSRM_MATCH_URL}${coords}?geometries=geojson&overview=full&tidy=true&radiuses=${radiuses}`;
+      const res = await fetchOsrmJson(url);
+      if (!res.data) return null;
+      if (res.ok && res.data.code === 'Ok' && Array.isArray(res.data.matchings) && res.data.matchings.length) {
+        return res.data;
+      }
+      const code = res.data.code;
+      if (res.status === 400 && (code === 'NoMatch' || code === 'NoSegment')) {
+        if (i < ladder.length - 1) {
+          await sleepMs(CONFIG.OSRM_RETRY_DELAY_MS);
+          continue;
         }
+      }
+      return null;
+    }
+    return null;
+  }
 
-        if (!res.ok) throw new Error(`OSRM HTTP ${res.status}`);
-        const data = await res.json();
-        if (data.code !== 'Ok' || !Array.isArray(data.matchings) || !data.matchings.length) {
-          throw new Error(`OSRM match failed: ${data.code}`);
-        }
+  /** /route 로 주어진 좌표들을 순서대로 통과하는 도로 경로를 받는다 (최대 100좌표). */
+  async function requestOsrmRoute(points) {
+    if (!Array.isArray(points) || points.length < 2) return null;
+    const coords = points.map(coordParam).join(';');
+    const url = `${CONFIG.OSRM_ROUTE_URL}${coords}?geometries=geojson&overview=full&continue_straight=false`;
+    const res = await fetchOsrmJson(url);
+    if (!res.data) return null;
+    if (res.ok && res.data.code === 'Ok' && Array.isArray(res.data.routes) && res.data.routes.length) {
+      const geom = geometryToLatLngs(res.data.routes[0] && res.data.routes[0].geometry);
+      if (geom.length >= 2) return geom;
+    }
+    return null;
+  }
 
+  /**
+   * 연속 트랙(run) 하나를 청크별로 매칭해 도로 형상 조각들의 배열로 돌려준다.
+   * 매칭이 실패한 청크는 /route 로 대체하고, 그것도 실패하면 그 청크 좌표 직선을 쓴다.
+   */
+  async function matchRunToPieces(run) {
+    const pieces = [];
+    let totalChunks = 0;
+    let roadChunks = 0;
+    if (!Array.isArray(run) || !run.length) return { pieces, totalChunks, roadChunks };
+    if (run.length < 2) {
+      pieces.push([run[0][0], run[0][1]]);
+      return { pieces, totalChunks: 1, roadChunks: 0 };
+    }
+    const chunks = chunkTrace(run, CONFIG.OSRM_CHUNK_SIZE);
+    for (let c = 0; c < chunks.length; c++) {
+      if (osrmUnavailable) break;
+      const chunk = chunks[c];
+      totalChunks += 1;
+      const data = await requestOsrmMatchChunk(chunk);
+      let usedRoad = false;
+      if (data) {
         for (const m of data.matchings) {
-          const geom = m?.geometry?.coordinates;
-          if (!Array.isArray(geom)) continue;
-          for (const c of geom) {
-            const lat = Math.round(c[1] * 1e6) / 1e6;
-            const lng = Math.round(c[0] * 1e6) / 1e6;
-            if (
-              !merged.length ||
-              merged[merged.length - 1][0] !== lat ||
-              merged[merged.length - 1][1] !== lng
-            ) {
-              merged.push([lat, lng]);
-            }
+          const g = geometryToLatLngs(m && m.geometry);
+          if (g.length) {
+            pieces.push(g);
+            usedRoad = true;
           }
         }
       }
-
-      if (merged.length >= 2) {
-        return { points: merged, matched: true };
+      if (!usedRoad && !osrmUnavailable) {
+        const routed = await requestOsrmRoute(chunk);
+        if (routed) {
+          pieces.push(routed);
+          usedRoad = true;
+        } else {
+          pieces.push(chunk.map((p) => [p[0], p[1]]));
+        }
+      } else if (!usedRoad) {
+        pieces.push(chunk.map((p) => [p[0], p[1]]));
       }
-    } catch (err) {
-      console.warn('[DriveLog] OSRM Match fallback to local Kalman+RDP:', err?.message || err);
+      if (usedRoad) roadChunks += 1;
+      if (c < chunks.length - 1 && !osrmUnavailable) await sleepMs(CONFIG.OSRM_REQUEST_GAP_MS);
+    }
+    return { pieces, totalChunks, roadChunks };
+  }
+
+  /**
+   * 5. OSRM 도로 보정 (Map Matching) — v2 (2027-01-02, v1.0.52)
+   *
+   * 기존(v1) 문제:
+   *   - 공개 OSRM 데모 서버(router.project-osrm.org)의 /match 는 요청당 trace 좌표를 10개까지만 받는다.
+   *     11개 이상이면 HTTP 400 TooBig("Too many trace coordinates"). 기존 코드는 한 번에 최대 85개를 보내
+   *     점이 11개 이상인 사실상 모든 주행이 매칭에 실패했고, Kalman+RDP 로컬 폴백으로 떨어져 GPS 공백
+   *     구간이 도로 없는 건물 위 직선(대각선 횡단)으로 그려졌다.
+   *   - 실패한 주행은 osrmMatched=false 로 남아 다시 시도되지 않았다.
+   *
+   * v2: despike → 30m 간격 솎아내기 → 150m 이상 공백은 별도 트랙으로 분리 → 10개 이하(겹침 1점) 청크
+   *     /match(radiuses 35→100→300m 완화) → 실패 청크는 /route → 조각 사이 25m 이상 벌어지면 /route 로
+   *     도로를 따라 연결. 모든 청크를 도로에서 얻으면 matched=true, 일부만 얻으면 partial=true.
+   */
+  async function snapRouteToOSRM(rawPoints) {
+    const coords = normalizeCoords(rawPoints);
+    if (coords.length < 2) {
+      return { points: coords, matched: false, partial: false, version: 0 };
+    }
+    const despiked = despikeRoute(coords);
+    const localSmoothed = simplifyRDP(kalmanSmoothRoute(despiked), CONFIG.RDP_EPSILON_METERS);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { points: localSmoothed, matched: false, partial: false, version: 0 };
+    }
+    if (despiked.length < 2) {
+      return { points: localSmoothed, matched: false, partial: false, version: 0 };
     }
 
-    return { points: localSmoothed, matched: false };
+    osrmUnavailable = false;
+    const thinned = thinTraceForMatch(despiked, CONFIG.OSRM_MATCH_THIN_M);
+    const runs = splitTraceAtGaps(thinned, CONFIG.OSRM_GAP_SPLIT_M);
+
+    const merged = [];
+    let totalChunks = 0;
+    let roadChunks = 0;
+    try {
+      for (let r = 0; r < runs.length; r++) {
+        if (osrmUnavailable) break;
+        const res = await matchRunToPieces(runs[r]);
+        totalChunks += res.totalChunks;
+        roadChunks += res.roadChunks;
+        for (const piece of res.pieces) {
+          if (!piece || !piece.length) continue;
+          if (merged.length) {
+            const a = merged[merged.length - 1];
+            const b = piece[0];
+            const gap = haversineMeters(a[0], a[1], b[0], b[1]);
+            if (gap > CONFIG.OSRM_BRIDGE_MIN_M && !osrmUnavailable) {
+              const bridge = await requestOsrmRoute([a, b]);
+              if (bridge && bridge.length >= 2) appendUniqueCoords(merged, bridge);
+            }
+          }
+          appendUniqueCoords(merged, piece);
+        }
+        if (r < runs.length - 1 && !osrmUnavailable) await sleepMs(CONFIG.OSRM_REQUEST_GAP_MS);
+      }
+    } catch (err) {
+      console.warn('[DriveLog] OSRM 도로 보정 중 오류 → 로컬 스무딩 폴백:', err && err.message ? err.message : err);
+    }
+
+    if (merged.length >= 2 && roadChunks > 0) {
+      const rawDist = polylineLengthMeters(despiked);
+      const mergedDist = polylineLengthMeters(merged);
+      const detourOk = rawDist <= 0 || mergedDist <= rawDist * CONFIG.OSRM_MAX_DETOUR_RATIO + 500;
+      if (detourOk) {
+        const allRoad = totalChunks > 0 && roadChunks === totalChunks;
+        return {
+          points: merged,
+          matched: allRoad,
+          partial: !allRoad,
+          version: CONFIG.ROAD_MATCH_VERSION
+        };
+      }
+      console.warn(
+        '[DriveLog] OSRM 도로 보정 결과가 비정상적으로 길어 폴백:',
+        Math.round(rawDist),
+        '→',
+        Math.round(mergedDist)
+      );
+    }
+
+    console.warn('[DriveLog] OSRM 도로 보정 실패 → 로컬 Kalman+RDP 폴백');
+    return { points: localSmoothed, matched: false, partial: false, version: 0 };
   }
 
   /**
@@ -391,6 +617,11 @@
     simplifyRDP,
     smoothDriveRoute,
     routeDistanceKm,
+    polylineLengthMeters,
+    splitTraceAtGaps,
+    thinTraceForMatch,
+    chunkTrace,
+    geometryToLatLngs,
     snapRouteToOSRM,
     parseGpxText
   };
