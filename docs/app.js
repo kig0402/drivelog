@@ -19,6 +19,12 @@
 
   const FIXED_APK_DOWNLOAD_URL = 'https://github.com/kig0402/drivelog/releases/download/latest-apk/drivelog-debug.apk';
 
+  // v1.0.52: 도로 보정(OSRM 맵 매칭) 파이프라인 버전. gpsFilter.js 의 CONFIG.ROAD_MATCH_VERSION 과 맞춘다.
+  // 주행기록의 roadMatchVersion 이 이 값보다 낮으면 열람/생성 시 자동으로 다시 보정한다.
+  const ROAD_MATCH_VERSION =
+    (window.DriveGpsFilter && window.DriveGpsFilter.CONFIG && window.DriveGpsFilter.CONFIG.ROAD_MATCH_VERSION) || 2;
+  const ROAD_MATCH_RETRY_COOLDOWN_MS = 60 * 1000; // 네트워크 실패 후 같은 주행 재시도 최소 간격
+
   const DEFAULT_PLACE_TAGS = [
     { icon: '🏠', label: '집' },
     { icon: '🏢', label: '회사' },
@@ -742,8 +748,14 @@
       if (curRun.length >= 2 && curTier >= 0) tierPolylines[curTier].push(curRun);
     });
 
+    lastStatMapInfoText = `총 ${normalizedRoutes.length}개 경로 · 최대 ${maxFreq}회 중첩 (비율별 5단계)`;
     if (infoEl) {
-      infoEl.textContent = `총 ${normalizedRoutes.length}개 경로 · 최대 ${maxFreq}회 중첩 (비율별 5단계)`;
+      if (roadMatchProgress) {
+        const cur = Math.min(roadMatchProgress.done + 1, roadMatchProgress.total);
+        infoEl.textContent = `🛣️ 도로 보정 중… (${cur}/${roadMatchProgress.total})`;
+      } else {
+        infoEl.textContent = lastStatMapInfoText;
+      }
     }
 
     const isDark = resolveEffectiveTheme() === 'dark';
@@ -809,6 +821,9 @@
         inst.map.fitBounds(bounds, { padding: [30, 30] });
       }
     }
+
+    // 아직 도로 보정(v2)이 안 된 경로(예: v1에서 매칭 실패해 직선으로 남은 기록)는 백그라운드에서 자동 재보정
+    requestRoadMatchForTrips(validTrips);
   }
 
   // ==================== Kakao Reverse Geocoding & Place Aliases ====================
@@ -986,9 +1001,19 @@
     ['originAddress', 'destinationAddress', 'originName', 'destinationName', 'memo', 'btDeviceName'].forEach((k) => {
       if (!merged[k] && existing[k]) merged[k] = existing[k];
     });
-    if (existing.osrmMatched && !incoming.osrmMatched && Array.isArray(existing.points) && existing.points.length >= 2) {
+    // 도로 보정된 로컬 경로를 구버전/원본(raw) 원격 스냅샷이 덮어쓰지 않게 보호한다 (v1.0.52: roadMatchVersion 포함).
+    const existingRoadV = Number(existing.roadMatchVersion || 0);
+    const incomingRoadV = Number(incoming.roadMatchVersion || 0);
+    if (
+      (existing.osrmMatched || existingRoadV >= ROAD_MATCH_VERSION) &&
+      !incoming.osrmMatched &&
+      incomingRoadV < ROAD_MATCH_VERSION &&
+      Array.isArray(existing.points) &&
+      existing.points.length >= 2
+    ) {
       merged.points = existing.points;
-      merged.osrmMatched = true;
+      merged.osrmMatched = !!existing.osrmMatched;
+      if (existing.roadMatchVersion) merged.roadMatchVersion = existing.roadMatchVersion;
     }
     if ((!Array.isArray(merged.waypoints) || !merged.waypoints.length) && Array.isArray(existing.waypoints) && existing.waypoints.length) {
       merged.waypoints = existing.waypoints;
@@ -1033,21 +1058,11 @@
         if (!liveTrip) continue;
         await enrichTripAddressesOnly(liveTrip);
       }
-      // Phase 2: Background OSRM road-snapping afterwards
+      // Phase 2: 도로 보정(OSRM v2) — 주소 보정을 막지 않도록 백그라운드 큐로 넘긴다
       if (settings.osrmEnabled) {
-        for (const tripId of targetIds) {
-          const liveTrip = store.trips.find((t) => t.id === tripId);
-          if (!liveTrip || liveTrip.osrmMatched) continue;
-          const res = await window.DriveGpsFilter.snapRouteToOSRM(liveTrip.points);
-          if (res.points.length >= 2) {
-            const target = store.trips.find((t) => t.id === tripId);
-            if (target) {
-              target.points = res.points;
-              target.osrmMatched = res.matched;
-              saveStore();
-            }
-          }
-        }
+        requestRoadMatchForTrips(
+          targetIds.map((id) => store.trips.find((t) => t.id === id)).filter(Boolean)
+        );
       }
     } finally {
       enrichingInProgress = false;
@@ -1136,20 +1151,149 @@
     const tripId = updated.id;
     const tOsrm = store.trips.find((t) => t.id === tripId) || updated;
 
-    if (runOsrm && !tOsrm.osrmMatched) {
-      const res = await window.DriveGpsFilter.snapRouteToOSRM(tOsrm.points);
-      if (res.points.length >= 2) {
-        const target = store.trips.find((t) => t.id === tripId) || tOsrm;
-        target.points = res.points;
-        target.osrmMatched = res.matched;
-        saveStore();
-      }
-    } else if (!tOsrm.osrmMatched) {
-      tOsrm.points = window.DriveGpsFilter.smoothDriveRoute(tOsrm.points);
-      saveStore();
+    if (runOsrm && settings.osrmEnabled) {
+      await roadMatchTrip(tOsrm);
     }
 
     return store.trips.find((t) => t.id === tripId) || updated;
+  }
+
+  // ==================== Road Matching (OSRM v2, v1.0.52) ====================
+  // 한 번에 한 주행씩 순서대로 보정한다. 실패한 주행은 60초 쿨다운 뒤 다시 시도한다.
+  let roadMatchRunning = false;
+  let roadMatchProgress = null; // { done, total }
+  let lastStatMapInfoText = '';
+  const roadMatchCooldownUntil = new Map(); // tripId -> timestamp
+  const roadMatchQueue = new Set(); // 대기 중인 tripId
+
+  function roadMatchSleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function tripNeedsRoadMatch(t) {
+    if (!t || !Array.isArray(t.points) || t.points.length < 2) return false;
+    return Number(t.roadMatchVersion || 0) < ROAD_MATCH_VERSION;
+  }
+
+  function renderStatMapRoadMatchProgress() {
+    const infoEl = document.getElementById('statMapInfo');
+    if (!infoEl) return;
+    if (roadMatchProgress) {
+      const cur = Math.min(roadMatchProgress.done + 1, roadMatchProgress.total);
+      infoEl.textContent = `🛣️ 도로 보정 중… (${cur}/${roadMatchProgress.total})`;
+    } else if (lastStatMapInfoText) {
+      infoEl.textContent = lastStatMapInfoText;
+    }
+  }
+
+  async function roadMatchTrip(trip, { force = false } = {}) {
+    if (!trip || !Array.isArray(trip.points) || trip.points.length < 2) return false;
+    if (!settings.osrmEnabled) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const now = Date.now();
+    if (!force && (roadMatchCooldownUntil.get(trip.id) || 0) > now) return false;
+
+    let res = null;
+    try {
+      res = await window.DriveGpsFilter.snapRouteToOSRM(trip.points);
+    } catch (_) {
+      res = null;
+    }
+
+    if (res && Array.isArray(res.points) && res.points.length >= 2 && (res.matched || res.partial)) {
+      const target = store.trips.find((t) => t.id === trip.id) || trip;
+      target.points = res.points;
+      target.osrmMatched = !!res.matched;
+      target.roadMatchVersion = ROAD_MATCH_VERSION;
+      target.roadMatchedAt = now;
+      roadMatchCooldownUntil.delete(trip.id);
+      saveStore();
+      return true;
+    }
+
+    // 네트워크/서버 실패: 잠시 후 다시 시도
+    roadMatchCooldownUntil.set(trip.id, now + ROAD_MATCH_RETRY_COOLDOWN_MS);
+    return false;
+  }
+
+  function requestRoadMatchForTrips(trips) {
+    if (!settings.osrmEnabled) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const now = Date.now();
+    let added = 0;
+    for (const t of trips || []) {
+      if (!tripNeedsRoadMatch(t)) continue;
+      if (roadMatchQueue.has(t.id)) continue;
+      if ((roadMatchCooldownUntil.get(t.id) || 0) > now) continue;
+      roadMatchQueue.add(t.id);
+      added += 1;
+    }
+    if (!added) return;
+    renderStatMapRoadMatchProgress();
+    runRoadMatchQueue();
+  }
+
+  async function runRoadMatchQueue() {
+    if (roadMatchRunning) return;
+    if (!settings.osrmEnabled) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    roadMatchRunning = true;
+    let changed = 0;
+    try {
+      // 최신 주행(오늘 기록)부터 보정한다
+      const ids = Array.from(roadMatchQueue).sort((a, b) => {
+        const ta = store.trips.find((t) => t.id === a);
+        const tb = store.trips.find((t) => t.id === b);
+        const ka = ta ? `${ta.date || ''}|${ta.startTime || ''}` : '';
+        const kb = tb ? `${tb.date || ''}|${tb.startTime || ''}` : '';
+        return kb.localeCompare(ka);
+      });
+      let idx = 0;
+      for (const id of ids) {
+        roadMatchQueue.delete(id);
+        const trip = store.trips.find((t) => t.id === id);
+        if (!trip || !tripNeedsRoadMatch(trip)) {
+          idx += 1;
+          continue;
+        }
+        roadMatchProgress = { done: idx, total: ids.length };
+        renderStatMapRoadMatchProgress();
+        const ok = await roadMatchTrip(trip);
+        if (ok) changed += 1;
+        idx += 1;
+        roadMatchProgress = { done: Math.min(idx, ids.length), total: ids.length };
+        renderStatMapRoadMatchProgress();
+        await roadMatchSleep(60);
+      }
+    } finally {
+      roadMatchRunning = false;
+      roadMatchProgress = null;
+    }
+    if (changed > 0) {
+      renderStatsTab();
+      refreshTripDetailModalIfOpen();
+    } else {
+      renderStatMapRoadMatchProgress();
+    }
+    if (roadMatchQueue.size > 0) runRoadMatchQueue();
+  }
+
+  // 설정 → '주행 경로 도로 보정 다시 하기' (v1.0.52): 저장된 모든 주행 경로를 새 파이프라인(v2)으로 다시 보정
+  function rematchAllRoadsNow() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      showToast('인터넷에 연결되면 도로 보정을 다시 할 수 있어요.');
+      return;
+    }
+    const targets = store.trips.filter((t) => Array.isArray(t.points) && t.points.length >= 2);
+    if (!targets.length) {
+      showToast('다시 보정할 주행 경로가 없어요.');
+      return;
+    }
+    roadMatchCooldownUntil.clear();
+    for (const t of targets) t.roadMatchVersion = 0; // 강제 재보정 대상으로 되돌림
+    saveStore();
+    requestRoadMatchForTrips(targets);
+    showToast(`주행 경로 ${targets.length}건을 도로에 다시 맞추는 중이에요…`);
   }
 
   // ==================== Trip Card Rendering ====================
@@ -1307,14 +1451,9 @@
 
     modal.classList.remove('hidden');
 
-    // Auto-apply OSRM silently if enabled and not yet matched
-    if (settings.osrmEnabled && !trip.osrmMatched && navigator.onLine && Array.isArray(trip.points) && trip.points.length >= 2) {
-      const res = await window.DriveGpsFilter.snapRouteToOSRM(trip.points);
-      if (res.matched) {
-        trip.points = res.points;
-        trip.osrmMatched = true;
-        saveStore();
-      }
+    // 아직 도로 보정(v2)이 안 된 경로면 팝업을 열 때 바로 보정한다
+    if (tripNeedsRoadMatch(trip) && navigator.onLine) {
+      await roadMatchTrip(trip, { force: true });
     }
 
     await renderSingleTripOnMap('popup', 'popupMapCanvas', trip);
@@ -4856,6 +4995,10 @@
       if (e.target.files?.[0]) importGpxFile(e.target.files[0]);
       e.target.value = '';
     });
+    const btnRematchAllRoads = document.getElementById('btnRematchAllRoads');
+    if (btnRematchAllRoads) {
+      btnRematchAllRoads.addEventListener('click', rematchAllRoadsNow);
+    }
 
     // Car Log, Care Alerts & Car Cost Stats bindings
     bindCarAndCareEvents();
