@@ -19,10 +19,10 @@
 
   const FIXED_APK_DOWNLOAD_URL = 'https://github.com/kig0402/drivelog/releases/download/latest-apk/drivelog-debug.apk';
 
-  // v1.0.52: 도로 보정(OSRM 맵 매칭) 파이프라인 버전. gpsFilter.js 의 CONFIG.ROAD_MATCH_VERSION 과 맞춘다.
+  // v1.0.53: 도로 보정(OSRM 맵 매칭) 파이프라인 버전. gpsFilter.js 의 CONFIG.ROAD_MATCH_VERSION 과 맞춘다.
   // 주행기록의 roadMatchVersion 이 이 값보다 낮으면 열람/생성 시 자동으로 다시 보정한다.
   const ROAD_MATCH_VERSION =
-    (window.DriveGpsFilter && window.DriveGpsFilter.CONFIG && window.DriveGpsFilter.CONFIG.ROAD_MATCH_VERSION) || 2;
+    (window.DriveGpsFilter && window.DriveGpsFilter.CONFIG && window.DriveGpsFilter.CONFIG.ROAD_MATCH_VERSION) || 3;
   const ROAD_MATCH_RETRY_COOLDOWN_MS = 60 * 1000; // 네트워크 실패 후 같은 주행 재시도 최소 간격
 
   const DEFAULT_PLACE_TAGS = [
@@ -822,7 +822,7 @@
       }
     }
 
-    // 아직 도로 보정(v2)이 안 된 경로(예: v1에서 매칭 실패해 직선으로 남은 기록)는 백그라운드에서 자동 재보정
+    // 아직 도로 보정(v3)이 안 된 경로(예: 이전 버전에서 매칭 실패해 직선·성긴 점으로 남은 기록)는 백그라운드에서 자동 재보정
     requestRoadMatchForTrips(validTrips);
   }
 
@@ -1058,7 +1058,7 @@
         if (!liveTrip) continue;
         await enrichTripAddressesOnly(liveTrip);
       }
-      // Phase 2: 도로 보정(OSRM v2) — 주소 보정을 막지 않도록 백그라운드 큐로 넘긴다
+      // Phase 2: 도로 보정(OSRM v3) — 주소 보정을 막지 않도록 백그라운드 큐로 넘긴다
       if (settings.osrmEnabled) {
         requestRoadMatchForTrips(
           targetIds.map((id) => store.trips.find((t) => t.id === id)).filter(Boolean)
@@ -1158,13 +1158,47 @@
     return store.trips.find((t) => t.id === tripId) || updated;
   }
 
-  // ==================== Road Matching (OSRM v2, v1.0.52) ====================
+  // ==================== Road Matching (OSRM v3, v1.0.53) ====================
   // 한 번에 한 주행씩 순서대로 보정한다. 실패한 주행은 60초 쿨다운 뒤 다시 시도한다.
   let roadMatchRunning = false;
   let roadMatchProgress = null; // { done, total }
   let lastStatMapInfoText = '';
   const roadMatchCooldownUntil = new Map(); // tripId -> timestamp
   const roadMatchQueue = new Set(); // 대기 중인 tripId
+  const roadMatchActive = new Set(); // 지금 보정 중인 tripId (중복 재대기 방지)
+
+  // 사용자에게 보여 줄 실패 사유 (진단용)
+  const ROAD_MATCH_REASON_LABEL = {
+    offline: '오프라인',
+    unreachable: '서버 연결 실패',
+    timeout: '응답 시간 초과',
+    nomatch: '도로를 찾지 못함',
+    incomplete: '일부 구간 도로 미매칭',
+    detour: '경로가 비정상적으로 우회됨',
+    exception: '처리 오류',
+    disabled: '도로 보정 꺼짐'
+  };
+
+  function roadMatchReasonLabel(reason, detail) {
+    const d = detail ? String(detail) : '';
+    if (d.startsWith('http:429')) return '요청 제한(429)';
+    if (/^http:5\d\d/.test(d)) return `서버 오류(${d.replace('http:', 'HTTP ')})`;
+    if (d === 'timeout') return '응답 시간 초과';
+    if (d === 'network') return '네트워크 오류';
+    return ROAD_MATCH_REASON_LABEL[reason] || '도로 보정 실패';
+  }
+
+  function formatRoadMatchResultToast(okCount, failReasons) {
+    const failCount = Object.values(failReasons).reduce((s, n) => s + n, 0);
+    const parts = [];
+    if (okCount > 0) parts.push(`성공 ${okCount}건`);
+    if (failCount > 0) {
+      const topReason = Object.entries(failReasons).sort((a, b) => b[1] - a[1])[0][0];
+      parts.push(`실패 ${failCount}건 (${topReason})`);
+    }
+    if (okCount > 0) return `🛣️ 도로 보정 완료 · ${parts.join(' · ')}`;
+    return `🛣️ 도로 보정 실패 · ${parts.join(' · ')}`;
+  }
 
   function roadMatchSleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1187,15 +1221,15 @@
   }
 
   async function roadMatchTrip(trip, { force = false } = {}) {
-    if (!trip || !Array.isArray(trip.points) || trip.points.length < 2) return false;
-    if (!settings.osrmEnabled) return false;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    if (!trip || !Array.isArray(trip.points) || trip.points.length < 2) return { ok: false, reason: 'nomatch' };
+    if (!settings.osrmEnabled) return { ok: false, reason: 'disabled' };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, reason: 'offline' };
     const now = Date.now();
-    if (!force && (roadMatchCooldownUntil.get(trip.id) || 0) > now) return false;
+    if (!force && (roadMatchCooldownUntil.get(trip.id) || 0) > now) return { ok: false, reason: 'unreachable', detail: 'outage_backoff' };
 
     let res = null;
     try {
-      res = await window.DriveGpsFilter.snapRouteToOSRM(trip.points);
+      res = await window.DriveGpsFilter.snapRouteToOSRM(trip.points, { ignoreBackoff: !!force });
     } catch (_) {
       res = null;
     }
@@ -1208,12 +1242,14 @@
       target.roadMatchedAt = now;
       roadMatchCooldownUntil.delete(trip.id);
       saveStore();
-      return true;
+      return { ok: true, matched: !!res.matched, partial: !!res.partial };
     }
 
-    // 네트워크/서버 실패: 잠시 후 다시 시도
+    // 실패: 저장된 원본 좌표는 건드리지 않고, 잠시 후 다시 시도한다
+    const reason = (res && res.reason) || 'nomatch';
+    const detail = (res && res.detail) || null;
     roadMatchCooldownUntil.set(trip.id, now + ROAD_MATCH_RETRY_COOLDOWN_MS);
-    return false;
+    return { ok: false, reason, detail };
   }
 
   function requestRoadMatchForTrips(trips) {
@@ -1223,7 +1259,7 @@
     let added = 0;
     for (const t of trips || []) {
       if (!tripNeedsRoadMatch(t)) continue;
-      if (roadMatchQueue.has(t.id)) continue;
+      if (roadMatchQueue.has(t.id) || roadMatchActive.has(t.id)) continue;
       if ((roadMatchCooldownUntil.get(t.id) || 0) > now) continue;
       roadMatchQueue.add(t.id);
       added += 1;
@@ -1239,6 +1275,9 @@
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     roadMatchRunning = true;
     let changed = 0;
+    let processed = 0;
+    let okCount = 0;
+    const failReasons = {};
     try {
       // 최신 주행(오늘 기록)부터 보정한다
       const ids = Array.from(roadMatchQueue).sort((a, b) => {
@@ -1251,15 +1290,25 @@
       let idx = 0;
       for (const id of ids) {
         roadMatchQueue.delete(id);
-        const trip = store.trips.find((t) => t.id === id);
-        if (!trip || !tripNeedsRoadMatch(trip)) {
-          idx += 1;
-          continue;
+        roadMatchActive.add(id);
+        try {
+          const trip = store.trips.find((t) => t.id === id);
+          if (trip && tripNeedsRoadMatch(trip)) {
+            roadMatchProgress = { done: idx, total: ids.length };
+            renderStatMapRoadMatchProgress();
+            const out = await roadMatchTrip(trip);
+            processed += 1;
+            if (out && out.ok) {
+              changed += 1;
+              okCount += 1;
+            } else {
+              const label = roadMatchReasonLabel((out && out.reason) || 'nomatch', out && out.detail);
+              failReasons[label] = (failReasons[label] || 0) + 1;
+            }
+          }
+        } finally {
+          roadMatchActive.delete(id);
         }
-        roadMatchProgress = { done: idx, total: ids.length };
-        renderStatMapRoadMatchProgress();
-        const ok = await roadMatchTrip(trip);
-        if (ok) changed += 1;
         idx += 1;
         roadMatchProgress = { done: Math.min(idx, ids.length), total: ids.length };
         renderStatMapRoadMatchProgress();
@@ -1270,15 +1319,20 @@
       roadMatchProgress = null;
     }
     if (changed > 0) {
+      // 통계 탭 인라인 지도와 전체화면(⛶ 확대) 누적 지도에 새 좌표를 즉시 반영한다
       renderStatsTab();
       refreshTripDetailModalIfOpen();
     } else {
       renderStatMapRoadMatchProgress();
     }
+    if (processed > 0 && activeTab === 'stats') {
+      // 사용자가 통계 탭에서 `도로 보정 중…`을 보고 있을 때만 결과(성공/실패 사유)를 토스트로 알린다 (v1.0.53)
+      showToast(formatRoadMatchResultToast(okCount, failReasons), okCount > 0 ? 3200 : 4500);
+    }
     if (roadMatchQueue.size > 0) runRoadMatchQueue();
   }
 
-  // 설정 → '주행 경로 도로 보정 다시 하기' (v1.0.52): 저장된 모든 주행 경로를 새 파이프라인(v2)으로 다시 보정
+  // 설정 → '주행 경로 도로 보정 다시 하기': 저장된 모든 주행 경로를 새 파이프라인(v3)으로 다시 보정
   function rematchAllRoadsNow() {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       showToast('인터넷에 연결되면 도로 보정을 다시 할 수 있어요.');
@@ -1451,9 +1505,16 @@
 
     modal.classList.remove('hidden');
 
-    // 아직 도로 보정(v2)이 안 된 경로면 팝업을 열 때 바로 보정한다
+    // 아직 도로 보정(v3)이 안 된 경로면 팝업을 열 때 바로 보정한다
     if (tripNeedsRoadMatch(trip) && navigator.onLine) {
-      await roadMatchTrip(trip, { force: true });
+      const out = await roadMatchTrip(trip, { force: true });
+      if (out && out.ok) {
+        showToast('🛣️ 도로 보정 완료', 2200);
+        renderStatsTab();
+        refreshTripDetailModalIfOpen();
+      } else if (out && out.reason !== 'disabled') {
+        showToast(`🛣️ 도로 보정 실패 (${roadMatchReasonLabel(out.reason, out.detail)})`, 3600);
+      }
     }
 
     await renderSingleTripOnMap('popup', 'popupMapCanvas', trip);
